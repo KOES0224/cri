@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { SHORT_PARAGRAPH_CHARS, articleView, leadIn, teaserSource } from '../src/lib/lead-in';
 import { MEMBERS_ONLY_CATEGORIES, MEMBERS_ONLY_STORIES, isMembersOnlyPost, isMembersOnlyStory } from '../src/lib/members-only';
 import { BLOG_CATEGORIES, blogCategoryFromSlug, blogCategorySlug } from '../src/lib/blog-categories';
-import { articleContent, authHref, isArticleCallback, safeCallbackUrl } from '../src/lib/auth-input';
+import { GATE_ANCHOR, authHref, gateContent, isGateCallback, isInAppBrowser, safeCallbackUrl } from '../src/lib/auth-input';
 import { articleJsonLd } from '../src/lib/structured-data';
 import { summarize } from '../src/lib/seo';
 import { dictionaries } from '../src/i18n/config';
@@ -153,15 +153,45 @@ test('paywall structured data marks the hidden part and never carries the body',
   assert.equal('hasPart' in open, false);
 });
 
-test('sign-up round trip back to the article', () => {
+test('sign-up round trip back to the article; reading mode only from the members-only box', () => {
+  assert.equal(GATE_ANCHOR, 'continue');
   assert.equal(safeCallbackUrl('/ko/blog/my-post#continue'), '/ko/blog/my-post#continue');
-  assert.equal(isArticleCallback('/ko/blog/my-post#continue'), true);
-  assert.equal(isArticleCallback('/success/a-story'), true);
-  assert.equal(isArticleCallback('/blog'), false);
-  assert.equal(isArticleCallback('/apply/start?programId=x'), false);
-  assert.equal(articleContent('/blog/my-post#continue'), 'blog:my-post');
-  assert.equal(articleContent('/ko/success/a-story?x=1'), 'success:a-story');
-  assert.equal(articleContent('/dashboard'), undefined);
+  assert.equal(safeCallbackUrl('/a b'), '/dashboard');
+  // The box's links return to #continue; that, and only that, is reading mode and credits the sign-up to the article.
+  assert.equal(isGateCallback('/ko/blog/my-post#continue'), true);
+  assert.equal(isGateCallback('/success/a-story#continue'), true);
+  assert.equal(isGateCallback('/blog/my-post?utm_source=ig#continue'), true);
+  // The navbar's "Sign in" on an article returns there without the anchor: an ordinary sign-in.
+  assert.equal(isGateCallback('/blog/winter-online-research-program-2026'), false);
+  assert.equal(isGateCallback('/success/a-story'), false);
+  assert.equal(isGateCallback('/blog/my-post#elsewhere'), false);
+  assert.equal(isGateCallback('/blog#continue'), false);
+  assert.equal(isGateCallback('/research/program/x#continue'), false);
+  assert.equal(isGateCallback('/apply/start?programId=x'), false);
+  assert.equal(gateContent('/blog/my-post#continue'), 'blog:my-post');
+  assert.equal(gateContent('/ko/success/a-story?x=1#continue'), 'success:a-story');
+  assert.equal(gateContent('/ko/success/a-story?x=1'), undefined);
+  assert.equal(gateContent('/dashboard'), undefined);
   assert.equal(authHref('/auth/login', '/ko/blog/x#continue'), '/auth/login?callbackUrl=%2Fko%2Fblog%2Fx%23continue');
   assert.equal(authHref('/auth/recovery', '/dashboard'), '/auth/recovery');
+  // Switching between log-in, sign-up and recovery keeps the anchor, so reading mode survives the round trip.
+  const back = new URLSearchParams(authHref('/auth/register', '/ko/blog/x#continue').split('?')[1]).get('callbackUrl');
+  assert.equal(isGateCallback(safeCallbackUrl(back)), true);
+});
+
+test('in-app browsers, where Google refuses its sign-in, are recognised', () => {
+  for (const ua of [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 300.0.0.0 (iPhone14,5; iOS 17_0; ko_KR)',
+    'Mozilla/5.0 (Linux; Android 14; SM-S918N Build/UP1A) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/450.0.0.0;]',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.4.5',
+    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 NAVER(inapp; search; 2000; 12.0.0)',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/14.0.0',
+  ]) assert.equal(isInAppBrowser(ua), true, ua);
+  for (const ua of [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 SamsungBrowser/24.0',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    '',
+  ]) assert.equal(isInAppBrowser(ua), false, ua);
+  assert.equal(isInAppBrowser(null), false);
 });

@@ -2,10 +2,9 @@ import { headers } from "next/headers";
 import { Check, Lock } from "lucide-react";
 import Link from "@/i18n/link";
 import { getDictionary, type Locale } from "@/i18n";
+import { isInAppBrowser } from "@/lib/auth-input";
 import { GateGoogleButton, GateTracker } from "./MembersOnlyGateClient";
 
-/** In-app browsers (Instagram, Facebook, KakaoTalk, Naver, LINE): Google blocks its sign-in inside these webviews. */
-const IN_APP_BROWSER = /Instagram|FBAN|FBAV|KAKAOTALK|NAVER\(inapp|Line\//i;
 const MAX_HEADINGS = 6;
 /** Closing sections that say nothing about the content. */
 const DULL_HEADING = /^(sources?|references?|bibliography|further reading|notes?|참고\s*(자료|문헌)|출처)$/i;
@@ -13,7 +12,7 @@ const DULL_HEADING = /^(sources?|references?|bibliography|further reading|notes?
 /**
  * The sign-up box a signed-out reader sees after the lead-in of a members-only article (server component). It gets
  * only what it shows: the reading time, the hidden section titles and where to come back to. The hidden text itself
- * never reaches it.
+ * never reaches it. Nothing covers or fades the lead-in above it: that is the part everyone may read, to its last line.
  */
 export default async function MembersOnlyGate({ kind, slug, returnTo, minutes, headings, locale }: {
   kind: "post" | "story";
@@ -34,10 +33,8 @@ export default async function MembersOnlyGate({ kind, slug, returnTo, minutes, h
   const loginHref = `/auth/login?callbackUrl=${encodeURIComponent(returnTo)}`;
   const shown = headings.filter((heading) => !DULL_HEADING.test(heading.trim())).slice(0, MAX_HEADINGS);
   return (
-    <div data-members-gate className="relative mx-auto max-w-[44rem]">
-      {/* Fades the last lines of the lead-in into the box. */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 -top-28 h-28 bg-gradient-to-b from-white/0 to-white" />
-      <section aria-labelledby="members-gate-title" className="relative mt-4 rounded-2xl border border-blue-100 bg-gradient-to-b from-blue-50/70 to-white px-6 py-8 text-center sm:px-10">
+    <div data-members-gate className="mx-auto max-w-[44rem]">
+      <section aria-labelledby="members-gate-title" className="mt-8 rounded-2xl border border-blue-100 bg-gradient-to-b from-blue-50/70 to-white px-6 py-8 text-center sm:px-10">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-bold text-blue-700 ring-1 ring-blue-100">
           <Lock className="h-3.5 w-3.5" aria-hidden="true" /> {dictionary.badge}
         </span>
@@ -61,7 +58,7 @@ export default async function MembersOnlyGate({ kind, slug, returnTo, minutes, h
           <Link href={registerHref} data-gate-action="sign_up" prefetch={false} className="inline-flex items-center justify-center rounded-xl bg-blue-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-700 click-press">
             {t.signUp}
           </Link>
-          {!IN_APP_BROWSER.test(userAgent) && <GateGoogleButton callbackUrl={`/onboarding?callbackUrl=${encodeURIComponent(returnTo)}`} label={t.google} />}
+          {!isInAppBrowser(userAgent) && <GateGoogleButton callbackUrl={`/onboarding?callbackUrl=${encodeURIComponent(returnTo)}`} label={t.google} />}
         </div>
         <p className="mt-5 text-sm text-gray-600">
           {t.haveAccount}{" "}

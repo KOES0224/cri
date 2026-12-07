@@ -31,10 +31,15 @@ What happens automatically (rules in `src/lib/marketing-consent.ts`):
   moment, the daily cron (`/api/cron/marketing`) sends it later within the 14 days.
 - An unticked box records "declined" only when nothing was recorded before; it never undoes an agreement.
 - Withdrawal always wins: profile switch, the one-click link in our notices (`/unsubscribe/<token>`, no login), Resend's
-  unsubscribe link (via the webhook) and spam complaints (withdrawn without a notice).
+  unsubscribe link (via the webhook; if the site cannot store it, the webhook answers 500 and Resend sends it again)
+  and spam complaints (withdrawn without a notice).
+- An administrator can record a withdrawal asked for by phone or email (People → person → "Withdraw on their
+  request…"). It asks how the request came in; that note is kept in the log. Only the member can agree again.
 - Every two years from the day of agreement, a reminder lists what was agreed and when, with a one-click withdrawal
   link (daily cron `/api/cron/marketing`, 10:00 KST). Doing nothing keeps the consent.
-- Deleting an account deletes its consent records.
+- Deleting an account deletes its consent records. Leaving counts as withdrawing consent (KISA Q&A 07-10), so the
+  person's customer records (as student or parent) are first marked "Opted out" of email; otherwise customer audiences
+  would treat them as never asked. Re-enable email in Customers only if they ask for it.
 - Everything is logged in `MarketingConsentLog` (who, when, where, which wording version, which notices went out).
 
 When the consent wording changes (`member.consent` in `src/i18n/en.ts` / `ko.ts`), raise `MARKETING_NOTICE_VERSION`.
@@ -65,11 +70,16 @@ Email may arrive at night; the 21:00–08:00 rule does not apply to email.
 
 `/dashboard/contacts` → "Send to Resend audience" asks for the kind of email:
 - **Advertising email (광고)**: only addresses that agreed to advertising email (joined by email address).
-- **Service information, or customers within 6 months after their program**: customers who paid may receive
-  advertising about the same kind of program until 6 months after their program ended, without consent
-  (정보통신망법 제50조①1호, 시행령 제61조①). After that, or for anything else, use the advertising option.
-Addresses that withdrew advertising email, opted out or bounced are left out of both. Audiences no longer reset anyone's
-unsubscribe flag in Resend.
+- **Advertising to customers (광고)**: customers who paid may receive advertising about the same kind of program until
+  6 months after their program ended, without consent (정보통신망법 제50조①1호, 시행령 제61조①). Pick those cohorts
+  with the filters; the site does not know when a program ended. Everyone who was asked and did not agree (an unticked
+  sign-up box, "받지 않기" on the dashboard question) or who withdrew either consent is left out: after a refusal no
+  advertising may be sent, this exception included (제50조②). After the 6 months, or for anything else, use the
+  advertising option.
+- **Service information only**: no promotion at all (schedules, cancellations). Anything that promotes a program,
+  seminar or event is advertising.
+Addresses that withdrew advertising email, opted out or bounced are left out of all three. Audiences no longer reset
+anyone's unsubscribe flag in Resend.
 
 ## Not covered yet
 
