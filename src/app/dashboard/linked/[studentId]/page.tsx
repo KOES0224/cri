@@ -5,6 +5,11 @@ import { ArrowLeft, BookOpen, Clock, CheckCircle, MessageSquareText } from "luci
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import ParentLayout from "../../_components/ParentLayout";
+import { APPLICANT_STEP_TEXT, stepOf } from "@/lib/application-pipeline";
+import { applicantInterviewView, interviewInfoFor } from "@/lib/interviews";
+import InterviewNotice from "../../applications/InterviewNotice";
+
+const applicationBadge = { orange: "bg-orange-100 text-orange-800", blue: "bg-blue-100 text-blue-800", violet: "bg-violet-100 text-violet-800", green: "bg-green-100 text-green-800", red: "bg-red-100 text-red-800" } as const;
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +35,9 @@ export default async function LinkedStudentProgressPage({ params }: { params: Pr
     },
   });
   if (!student) redirect("/dashboard/linked");
+  // The student's applications (their own, or the ones a guardian submitted for them), in the family's wording.
+  const applications = await prisma.application.findMany({ where: { OR: [{ userId: student.id }, { studentId: student.id }] }, select: { id: true, status: true, stage: true, createdAt: true, program: { select: { title: true } } }, orderBy: { createdAt: "desc" } });
+  const interviewInfo = await interviewInfoFor(applications.map((app) => app.id));
 
   return (
     <ParentLayout>
@@ -43,6 +51,30 @@ export default async function LinkedStudentProgressPage({ params }: { params: Pr
         <h1 className="text-3xl font-bold tracking-tight text-gray-900">{student.name || student.email}</h1>
         <p className="mt-1 text-sm text-gray-500">{student.email}{student.studentCode ? ` · code ${student.studentCode}` : ""}</p>
       </div>
+
+      {applications.length > 0 && (
+        <section className="mb-8 bg-white rounded-2xl shadow-sm border border-gray-100 p-6 sm:p-8">
+          <h2 className="text-lg font-bold text-gray-900">Applications</h2>
+          <ul className="mt-4 divide-y divide-gray-100">
+            {applications.map((app) => {
+              const step = stepOf(app.status, app.stage);
+              const text = APPLICANT_STEP_TEXT[step];
+              return (
+                <li key={app.id} className="py-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-gray-900">{app.program.title}</p>
+                      <p className="text-xs text-gray-500">Submitted {app.createdAt.toLocaleDateString("en-US")}</p>
+                    </div>
+                    <span className={`inline-flex self-start whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold sm:self-auto ${applicationBadge[text.tone]}`}>{text.badge}</span>
+                  </div>
+                  <InterviewNotice step={step} interview={applicantInterviewView(step, interviewInfo.get(app.id))} compact />
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {student.enrollments.length === 0 ? (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-10 text-center text-sm text-gray-500">

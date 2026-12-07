@@ -1,10 +1,14 @@
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin";
 
-/** One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. */
+/**
+ * One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. The sheet shows
+ * status + stage as one step (stepOf in src/lib/application-pipeline.ts) and saves steps through setApplicationStep.
+ */
 export type SheetRow = {
   id: string;
   createdAt: string;
+  /** ISO with milliseconds: sent back as the concurrency check of the next save. */
   updatedAt: string;
   status: string;
   stage: string | null;

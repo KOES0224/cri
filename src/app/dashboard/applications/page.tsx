@@ -8,6 +8,17 @@ import StudentLayout from "../_components/StudentLayout";
 import ParentLayout from "../_components/ParentLayout";
 import { canApply } from "@/lib/applicant";
 import { prisma } from "@/lib/prisma";
+import { APPLICANT_STEP_TEXT, stepOf } from "@/lib/application-pipeline";
+import { applicantInterviewView, interviewInfoFor } from "@/lib/interviews";
+import InterviewNotice from "./InterviewNotice";
+
+const BADGE: Record<(typeof APPLICANT_STEP_TEXT)[keyof typeof APPLICANT_STEP_TEXT]["tone"], string> = {
+  orange: "bg-orange-100 text-orange-800",
+  blue: "bg-blue-100 text-blue-800",
+  violet: "bg-violet-100 text-violet-800",
+  green: "bg-green-100 text-green-800",
+  red: "bg-red-100 text-red-800",
+};
 
 export default async function ApplicationsPage() {
   const session = await getServerSession(authOptions);
@@ -28,6 +39,7 @@ export default async function ApplicationsPage() {
     orderBy: { createdAt: 'desc' }
   });
 
+  const interviews = await interviewInfoFor(applications.map(app => app.id));
   const drafts = await prisma.applicationDraft.findMany({where:{userId:session.user.id},orderBy:{updatedAt:'desc'}});
   const draftPrograms = await prisma.program.findMany({where:{id:{in:drafts.map(d=>d.programId)}},select:{id:true,title:true}});
   return (
@@ -59,7 +71,7 @@ export default async function ApplicationsPage() {
            ) : (
              <div className="bg-white shadow-sm rounded-2xl border border-gray-100 overflow-hidden">
                <ul role="list" className="divide-y divide-gray-100">
-                 {applications.map((app) => (
+                 {applications.map((app) => { const step = stepOf(app.status, app.stage); const text = APPLICANT_STEP_TEXT[step]; return (
                    <li key={app.id} className="p-6">
                      <div className="flex flex-col md:flex-row md:items-center justify-between mb-6">
                        <div>
@@ -67,25 +79,14 @@ export default async function ApplicationsPage() {
                          <p className="text-sm text-gray-500 mt-1">Submitted on {app.createdAt ? new Date(app.createdAt).toLocaleDateString() : "Unknown Date"}</p>
                        </div>
                        <div className="mt-4 md:mt-0">
-                         {app.status === 'ACCEPTED' && (
-                           <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-green-100 text-green-800">
-                             <CheckCircle2 className="w-4 h-4 mr-1.5" /> {app.stage === "ENROLLED" ? "Registered" : "Accepted · registration pending"}
-                           </span>
-                         )}
-                         {app.status === 'REJECTED' && (
-                           <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-red-100 text-red-800">
-                             <XCircle className="w-4 h-4 mr-1.5" /> Declined
-                           </span>
-                         )}
-                         {app.status === 'PENDING' && (
-                           <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-orange-100 text-orange-800">
-                             <AlertCircle className="w-4 h-4 mr-1.5" /> Under Review
-                           </span>
-                         )}
+                         <span className={`inline-flex items-center whitespace-nowrap px-3 py-1 rounded-full text-sm font-medium ${BADGE[text.tone]}`}>
+                           {step === "NOT_ACCEPTED" ? <XCircle className="w-4 h-4 mr-1.5" /> : step === "OFFERED" || step === "ENROLLED" ? <CheckCircle2 className="w-4 h-4 mr-1.5" /> : <AlertCircle className="w-4 h-4 mr-1.5" />} {text.badge}
+                         </span>
                        </div>
                      </div>
 
-                     {app.status === 'ACCEPTED' && app.stage !== 'ENROLLED' && <p className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">You have been accepted. Complete the tuition and registration arrangements provided by admissions to confirm your place. <Link href="/dashboard/messages" className="underline">Open messages</Link></p>}
+                     {step === 'OFFERED' && <p className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">{text.detail} <Link href="/dashboard/messages" className="underline">Open messages</Link></p>}
+                     <InterviewNotice step={step} interview={applicantInterviewView(step, interviews.get(app.id))} />
                      {(() => {
                        let submitted: Record<string, unknown> = {};
                        try { const parsed = JSON.parse(app.content || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) submitted = parsed; } catch {}
@@ -153,7 +154,7 @@ export default async function ApplicationsPage() {
                        )}
                      </div>
                    </li>
-                 ))}
+                 ); })}
                </ul>
              </div>
            )}

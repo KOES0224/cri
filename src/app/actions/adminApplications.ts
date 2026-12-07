@@ -1,12 +1,29 @@
 "use server";
 
 import { requireAdmin } from "@/lib/admin";
-import { changeApplication } from "@/lib/application-workflow";
+import { changeApplication, changeApplicationStep } from "@/lib/application-workflow";
+import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
+import { cancelBookingByAdmin, ensureInvite, sendInvite } from "@/lib/interviews";
+import { RELEASED_SLOT } from "@/lib/interview-rules";
+import { cancelInterviewEvent } from "@/lib/google-calendar";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { formatKST } from "@/lib/formatKST";
+
+async function adminActor() {
+  const admin = await requireAdmin();
+  const session = await getServerSession(authOptions);
+  return { id: admin.id, name: session?.user.name || "Administrator" };
+}
+
+function refreshApplicationViews() {
+  revalidatePath("/dashboard", "layout");
+  revalidatePath("/admin/applications-sheet");
+}
+
+const message = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 export async function getAdminApplications(limit: number = 5) {
   const session = await getServerSession(authOptions);
@@ -53,6 +70,92 @@ export async function updateApplicationStepStatus(stepId: string, status: string
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to update step" };
+  }
+}
+
+/**
+ * Moves an application to a pipeline step (src/lib/application-pipeline.ts) through the shared workflow. "Enrolled"
+ * needs `enrollmentConfirmed` (tuition arrangements and registration checked). Dates come back as ISO strings.
+ */
+export async function setApplicationStep(applicationId: string, step: string, expectedUpdatedAt?: Date | string, enrollmentConfirmed = false) {
+  try {
+    if (!isPipelineStep(step)) throw new Error("Choose one of the listed steps.");
+    const actor = await adminActor();
+    const updated = await changeApplicationStep(applicationId, step, actor, expectedUpdatedAt, enrollmentConfirmed);
+    refreshApplicationViews();
+    return { success: true as const, status: updated.status, stage: updated.stage, step: updated.step, updatedAt: updated.updatedAt.toISOString() };
+  } catch (error) {
+    return { success: false as const, error: message(error, "Unable to change the step.") };
+  }
+}
+
+/**
+ * "Pass screening & send interview link": an application at Applied moves to Passed screening and the applicant is
+ * emailed the scheduling link (account, student and parent emails). Already at Passed screening: the link is sent.
+ */
+export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt?: Date | string) {
+  let actor: { id: string; name: string };
+  try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
+  const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true, updatedAt: true } });
+  if (!current) return { success: false as const, error: "Application not found." };
+  let updatedAt = current.updatedAt;
+  let status = current.status, stage = current.stage;
+  const step = stepOf(current.status, current.stage);
+  if (step === "APPLIED") {
+    try {
+      const updated = await changeApplicationStep(applicationId, "SCREENED", actor, expectedUpdatedAt);
+      ({ updatedAt, status, stage } = updated);
+    } catch (error) {
+      return { success: false as const, error: message(error, "Unable to change the step.") };
+    }
+  } else if (step !== "SCREENED") {
+    return { success: false as const, error: "Only applications at Applied or Passed screening get an interview link." };
+  }
+  refreshApplicationViews();
+  const base = { success: true as const, status, stage, step: "SCREENED" as const, updatedAt: updatedAt.toISOString() };
+  try {
+    const invite = await sendInvite(applicationId, { createdBy: actor.id, reuse: true });
+    return { ...base, url: invite.url, emailed: invite.sent, recipients: invite.recipients, warning: invite.sent ? null : `Moved to Passed screening, but the email was not sent (${invite.error || "unknown reason"}). Use Copy link.` };
+  } catch (error) {
+    return { ...base, url: null, emailed: false, recipients: [] as string[], warning: `Moved to Passed screening. ${message(error, "The link could not be sent.")}` };
+  }
+}
+
+/** Sends (or re-sends) the scheduling link of an application at Passed screening. The current link is reused. */
+export async function sendInterviewLink(applicationId: string) {
+  try {
+    const actor = await adminActor();
+    const invite = await sendInvite(applicationId, { createdBy: actor.id, reuse: true });
+    refreshApplicationViews();
+    if (!invite.sent) return { success: false as const, error: `The email was not sent (${invite.error || "unknown reason"}). Use Copy link instead.`, url: invite.url };
+    return { success: true as const, url: invite.url, recipients: invite.recipients };
+  } catch (error) {
+    return { success: false as const, error: message(error, "The link could not be sent."), url: null };
+  }
+}
+
+/** The scheduling link to paste into KakaoTalk or a message (made when there is none; nothing is emailed). */
+export async function getInterviewLink(applicationId: string) {
+  try {
+    const actor = await adminActor();
+    const invite = await ensureInvite(applicationId, actor.id);
+    return { success: true as const, url: invite.url };
+  } catch (error) {
+    return { success: false as const, error: message(error, "No link could be made.") };
+  }
+}
+
+/** Cancels the applicant's booked interview; while at Passed screening they are emailed the link to choose again. */
+export async function cancelInterviewBooking(applicationId: string) {
+  try {
+    const actor = await adminActor();
+    const result = await cancelBookingByAdmin(applicationId, actor.name);
+    if (!result.ok) return { success: false as const, error: result.code === "noBooking" ? "There is no booked interview." : result.code === "started" ? "This interview has already started." : "The booking could not be cancelled." };
+    refreshApplicationViews();
+    revalidatePath("/dashboard/interviews");
+    return { success: true as const };
+  } catch (error) {
+    return { success: false as const, error: message(error, "The booking could not be cancelled.") };
   }
 }
 
@@ -228,12 +331,19 @@ export async function deleteApplication(applicationId: string) {
   }
 
   try {
-    await prisma.application.delete({
-      where: { id: applicationId }
+    // Interview rows carry the application id without a foreign key: free its time and switch its links off.
+    const released = await prisma.$transaction(async tx => {
+      const slot = await tx.interviewSlot.findUnique({ where: { applicationId } });
+      if (slot) await tx.interviewSlot.update({ where: { id: slot.id }, data: RELEASED_SLOT });
+      await tx.interviewInvite.updateMany({ where: { applicationId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.application.delete({ where: { id: applicationId } });
+      return slot && slot.startsAt.getTime() > Date.now() ? slot.calendarEventId : null;
     });
-    
+    if (released) await cancelInterviewEvent(released, { notify: false });
+
     revalidatePath("/dashboard/applications-admin");
     revalidatePath("/admin/applications-sheet");
+    revalidatePath("/dashboard/interviews");
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to delete application" };

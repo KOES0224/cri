@@ -1,0 +1,75 @@
+import type { Metadata } from "next";
+import { CalendarClock } from "lucide-react";
+import { prisma } from "@/lib/prisma";
+import { COMPANY } from "@/lib/company";
+import { getDictionary, getLocale } from "@/i18n";
+import { stepOf } from "@/lib/application-pipeline";
+import { applicantCanChange } from "@/lib/interview-slots";
+import { activeInvite, loadInterviewApplication, openSlotsFor, validInviteToken } from "@/lib/interviews";
+import InterviewPicker from "./InterviewPicker";
+
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = getDictionary(await getLocale()).interview;
+  return { title: t.metaTitle, robots: { index: false, follow: false } };
+}
+
+type StateKey = "invalid" | "replaced" | "interviewed" | "decided" | "inactive";
+
+/**
+ * The applicant's scheduling page (no sign-in: the link is the key). Shows the open times, or the booked one with
+ * "Add to calendar", "Change time" (until 6 hours before) and cancel. Rules: src/lib/interviews.ts.
+ */
+export default async function InterviewPage({ params }: { params: Promise<{ token: string }> }) {
+  const { token } = await params;
+  const locale = await getLocale();
+  const t = getDictionary(locale).interview;
+  const contact = <p className="mt-6 text-sm text-slate-600">{t.contact}: <a href={`mailto:${COMPANY.email}`} className="font-semibold text-blue-700 underline">{COMPANY.email}</a> · <a href={COMPANY.phoneHref} className="whitespace-nowrap">{locale === "ko" ? COMPANY.phoneDomestic : COMPANY.phone}</a></p>;
+  const shell = (children: React.ReactNode) => (
+    <div className="min-h-screen bg-slate-50 px-4 pb-24 pt-32 sm:px-6">
+      <div className="mx-auto max-w-2xl">
+        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-blue-700"><CalendarClock className="h-4 w-4" aria-hidden="true" />{t.eyebrow}</p>
+        {children}
+        {contact}
+      </div>
+    </div>
+  );
+  const state = (key: StateKey) => shell(
+    <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+      <h1 className="text-2xl font-black tracking-tight text-slate-900">{t.states[key].title}</h1>
+      <p className="mt-3 text-slate-600">{t.states[key].body}</p>
+    </section>,
+  );
+
+  if (!validInviteToken(token)) return state("invalid");
+  const invite = await prisma.interviewInvite.findUnique({ where: { token } });
+  if (!invite) return state("invalid");
+  const app = await loadInterviewApplication(invite.applicationId);
+  if (!app) return state("invalid");
+  const step = stepOf(app.status, app.stage);
+  if (step === "INTERVIEWED") return state("interviewed");
+  if (step === "OFFERED" || step === "ENROLLED") return state("decided");
+  if (step !== "SCREENED") return state("inactive");
+  if (invite.revokedAt) return state((await activeInvite(app.id)) ? "replaced" : "inactive");
+
+  const now = new Date();
+  const [held, open] = await Promise.all([
+    prisma.interviewSlot.findUnique({ where: { applicationId: app.id } }),
+    openSlotsFor(app, now),
+  ]);
+  // The cron moves the step a few minutes after the end; until then the page already says it is over.
+  if (held && held.endsAt.getTime() <= now.getTime()) return state("interviewed");
+  const firstName = (typeof app.form.studentFirstName === "string" ? app.form.studentFirstName.trim() : "") || (app.accountName?.trim().split(/\s+/)[0] ?? "");
+
+  return shell(
+    <InterviewPicker
+      token={token}
+      locale={locale}
+      firstName={firstName}
+      programTitle={app.programTitle}
+      booking={held ? { id: held.id, startsAt: held.startsAt.toISOString(), endsAt: held.endsAt.toISOString(), meetingLink: held.meetingUrl || held.meetLink || null, changeable: applicantCanChange(held.startsAt, now) } : null}
+      slots={open.filter(slot => slot.id !== held?.id).map(slot => ({ id: slot.id, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() }))}
+    />,
+  );
+}
