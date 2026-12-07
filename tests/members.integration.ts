@@ -96,7 +96,7 @@ after(async () => {
   await db.$disconnect();
 });
 
-test('email sign-up: ticked boxes are recorded as consent and confirmed by email; unticked ones as declined, silently', async () => {
+test('email sign-up: ticked boxes are recorded as consent and confirmed by email; unticked ones as declined, each confirmed by email', async () => {
   const yes = await signUp('yes', { marketingUse: true, marketingEmail: true, locale: 'ko' });
   const r = await rows(yes.email);
   assert.deepEqual(r.map((x) => [x.channel, x.status, x.source, x.noticeVersion, x.locale, x.userId]), [
@@ -120,14 +120,18 @@ test('email sign-up: ticked boxes are recorded as consent and confirmed by email
 
   const no = await signUp('no', {});
   assert.deepEqual((await rows(no.email)).map((x) => [x.channel, x.status]), [['EMAIL', 'DECLINED'], ['MARKETING_USE', 'DECLINED']]);
-  assert.deepEqual((await logs(no.email)).map((l) => l.action), ['DECLINE', 'DECLINE']);
-  assert.equal(mailsTo(no.email).length, 0, 'no notice for an unticked box');
+  assert.deepEqual((await logs(no.email)).map((l) => l.action), ['DECLINE', 'DECLINE', 'RESULT_NOTICE', 'RESULT_NOTICE']);
+  // An unticked box is a refusal, and a refusal gets a result notice too (정보통신망법 제50조⑦), without the one-click link.
+  const noNotice = mailsTo(no.email);
+  assert.equal(noNotice.length, 1, 'one notice for a refusal at sign-up');
+  assert.ok(noNotice[0].text.includes('- 광고성 정보 수신 (이메일): 동의하지 않음 (수신 거부)') && noNotice[0].text.includes('not agreed (declined)'));
+  assert.ok(!noNotice[0].text.includes('/unsubscribe/'), 'nothing to withdraw, so no one-click link');
 
   // Only the email box: recorded as such, but no advertising (both are needed).
   const half = await signUp('half', { marketingEmail: true, role: 'STUDENT', locale: 'en' });
   assert.deepEqual((await rows(half.email)).map((x) => [x.channel, x.status]), [['EMAIL', 'GRANTED'], ['MARKETING_USE', 'DECLINED']]);
   const halfNotice = mailsTo(half.email)[0];
-  assert.ok(halfNotice.text.includes('- 광고성 정보 수신 (이메일): 동의') && !halfNotice.text.includes('홍보·마케팅 목적의 개인정보 수집·이용: 동의'));
+  assert.ok(halfNotice.text.includes('- 광고성 정보 수신 (이메일): 동의\n') && halfNotice.text.includes('- 홍보·마케팅 목적의 개인정보 수집·이용: 동의하지 않음 (수신 거부)'));
 
   // A later unticked box never overrides an agreement; nothing is logged or sent.
   const before = mails.length;
@@ -188,7 +192,7 @@ test('Google onboarding records the boxes; the dashboard question appears only f
   const declined = await answerMarketingPrompt({ MARKETING_USE: false, EMAIL: false }, 'ko');
   assert.equal(declined.ok, true);
   assert.deepEqual((await rows(askEmail)).map((x) => [x.status, x.source]), [['DECLINED', 'DASHBOARD_PROMPT'], ['DECLINED', 'DASHBOARD_PROMPT']]);
-  assert.equal(mailsTo(askEmail).length, 0);
+  assert.equal(mailsTo(askEmail).length, 1, '"No thanks" is a refusal: one result notice');
   assert.equal(await marketingPromptFor(asked.id), null);
 });
 

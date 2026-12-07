@@ -262,7 +262,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   const inputClass = "w-full rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[13px] text-slate-800 hover:border-slate-200 focus:border-blue-500 focus:bg-white focus:outline-none";
 
   return (
-    <div className="flex h-screen flex-col bg-slate-100 text-slate-900">
+    <div data-admin-fullscreen className="flex h-screen flex-col bg-slate-100 text-slate-900 [overflow-wrap:break-word]">
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="mr-2">
           <div className="text-sm font-black tracking-tight">CRI Admin · Applications</div>

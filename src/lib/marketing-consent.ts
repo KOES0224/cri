@@ -181,7 +181,8 @@ export type RecordResult = { ok: boolean; changes: ConsentChange[]; noticeSent: 
 
 /**
  * Records what a person chose, in one transaction: upserts the state per channel (linking the account), and appends a
- * log row for every change. Afterwards, best effort, the result notice for changes to GRANTED or WITHDRAWN. Never
+ * log row for every change. Afterwards, best effort, the result notice for every change (GRANTED, DECLINED or WITHDRAWN:
+ * the law asks for one after a consent, a refusal and a withdrawal alike). Never
  * throws: sign-up, onboarding and webhooks carry on whatever happens here. A caller that must not lose a withdrawal
  * (the Resend webhook) checks `ok` and asks to be called again.
  */
@@ -238,7 +239,7 @@ export async function recordMarketingConsent(input: {
       return changed;
     });
 
-    const notice = changes.filter((c): c is ConsentChange & { to: "GRANTED" | "WITHDRAWN" } => c.to === "GRANTED" || c.to === "WITHDRAWN");
+    const notice = changes;
     // Resend already suppresses an address that complained; a notice would go to someone who marked us as spam.
     const noticeSent = notice.length && input.source !== "RESEND_COMPLAINT" ? await sendResultNotice(email, notice, input.source) : false;
     return { ok: true, changes, noticeSent };
@@ -248,7 +249,7 @@ export async function recordMarketingConsent(input: {
   }
 }
 
-async function sendResultNotice(email: string, changes: Array<ConsentChange & { to: "GRANTED" | "WITHDRAWN" }>, source: ConsentSource): Promise<boolean> {
+async function sendResultNotice(email: string, changes: ConsentChange[], source: ConsentSource): Promise<boolean> {
   try {
     // The one-click link is offered while any consent of the address still holds.
     const stillGranted = await prisma.marketingConsent.count({ where: { email, status: "GRANTED" } });
@@ -272,7 +273,7 @@ export const RESULT_NOTICE_DAYS = 14;
 const SETTLE_MS = 10 * 60_000;
 
 /**
- * Result notices that could not be sent at the moment of the change (email down): every GRANTED or WITHDRAWN state
+ * Result notices that could not be sent at the moment of the change (email down): every GRANTED, DECLINED or WITHDRAWN state
  * changed in the last 14 days (at least 10 minutes ago, so the immediate send has had its chance) with no notice since.
  * Claimed before sending, so overlapping runs never send twice; a failed send releases the claim. Run by the daily cron.
  */
@@ -280,10 +281,11 @@ export async function sendPendingResultNotices(now: Date = new Date()): Promise<
   const since = new Date(now.getTime() - RESULT_NOTICE_DAYS * DAY_MS);
   const settled = new Date(now.getTime() - SETTLE_MS);
   const rows = await prisma.marketingConsent.findMany({
-    where: { status: { in: ["GRANTED", "WITHDRAWN"] }, source: { not: "RESEND_COMPLAINT" }, updatedAt: { gte: since } },
-    select: { id: true, email: true, channel: true, status: true, source: true, grantedAt: true, withdrawnAt: true, resultNoticeAt: true },
+    where: { status: { in: ["GRANTED", "DECLINED", "WITHDRAWN"] }, source: { not: "RESEND_COMPLAINT" }, updatedAt: { gte: since } },
+    select: { id: true, email: true, channel: true, status: true, source: true, grantedAt: true, withdrawnAt: true, resultNoticeAt: true, createdAt: true },
   });
-  const changedAt = (row: (typeof rows)[number]) => (row.status === "GRANTED" ? row.grantedAt : row.withdrawnAt);
+  // DECLINED is only ever set when the row is created (a refusal never overrides a consent), so its time is createdAt.
+  const changedAt = (row: (typeof rows)[number]) => (row.status === "GRANTED" ? row.grantedAt : row.status === "WITHDRAWN" ? row.withdrawnAt : row.createdAt);
   const pending = rows.filter((row) => {
     const at = changedAt(row);
     return at && at >= since && at <= settled && (!row.resultNoticeAt || row.resultNoticeAt < at);
@@ -304,7 +306,7 @@ export async function sendPendingResultNotices(now: Date = new Date()): Promise<
     const stillGranted = await prisma.marketingConsent.count({ where: { email, status: "GRANTED" } });
     const result = await sendConsentResultNotice({
       to: email,
-      changes: claimed.map((row) => ({ channel: row.channel as ConsentChannel, status: row.status as "GRANTED" | "WITHDRAWN", at: changedAt(row)! })),
+      changes: claimed.map((row) => ({ channel: row.channel as ConsentChannel, status: row.status as ConsentStatus, at: changedAt(row)! })),
       unsubscribeUrl: stillGranted ? unsubscribeUrl(email) : null,
     });
     if (result.sent) {

@@ -114,9 +114,9 @@ export default function StudentDashboard({
               View all
             </Link>
           </div>
-          <div className="p-6 text-center text-gray-500 text-sm">
-            {totalApplications > 0 ? <><p className="font-semibold text-gray-900">{totalApplications} submitted application{totalApplications === 1 ? '' : 's'}</p><Link href="/dashboard/applications" className="mt-3 inline-block text-blue-700 underline">View decisions, next steps and submitted details</Link></> : <p>You have not applied for any programs yet.</p>}
-            <Link href="/research" className="mt-4 inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium justify-center rounded-md text-white bg-black hover:bg-gray-800 transition-colors w-full sm:w-auto">
+          <div className="flex flex-col items-center gap-3 p-6 text-center text-gray-500 text-sm">
+            {totalApplications > 0 ? <><p className="font-semibold text-gray-900">{totalApplications} submitted application{totalApplications === 1 ? '' : 's'}</p><Link href="/dashboard/applications" className="text-blue-700 underline">View decisions, next steps and submitted details</Link></> : <p>You have not applied for any programs yet.</p>}
+            <Link href="/research" className="mt-1 inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium justify-center rounded-md text-white bg-black hover:bg-gray-800 transition-colors w-full sm:w-auto">
               Browse Programs
             </Link>
           </div>

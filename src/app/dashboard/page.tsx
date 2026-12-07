@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import StudentDashboard from "./_components/StudentDashboard";
 import ParentDashboard from "./_components/ParentDashboard";
 import AdminDashboard from "./_components/AdminDashboard";
+import MarketingConsentPrompt from "./_components/MarketingConsentPrompt";
+import { marketingPromptFor } from "@/lib/marketing-consent";
 import { prisma } from "@/lib/prisma";
 import { Suspense } from "react";
 import { getGlobalUnreadCount } from "@/app/actions/messages";
@@ -96,8 +98,13 @@ export default async function DashboardPage() {
     });
   }
 
+  // Members who were never asked about CRI news by email (signed up before the consent boxes existed, or via a path
+  // without them) get a one-time optional card; it never shows again once they answer.
+  const consentPrompt = await marketingPromptFor(session.user.id);
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-32 pb-10">
+      {consentPrompt && <div className="mb-6"><MarketingConsentPrompt role={consentPrompt.role} /></div>}
       {role === "PARENT" && (
         <ParentDashboard
           name={name}

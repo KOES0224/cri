@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { startTransition, useActionState, useMemo, useState } from "react";
 import { CalendarPlus } from "lucide-react";
 import { createInterviewSlots, type SlotFormState } from "@/app/actions/interviews";
 import { SLOT_GAPS, SLOT_LENGTHS, buildSlots, kstDateKey, kstTime } from "@/lib/interview-slots";
@@ -16,7 +16,9 @@ export default function SlotForm({ programs }: { programs: Array<{ id: string; t
   const [gap, setGap] = useState(0);
   const preview = useMemo(() => buildSlots({ date, from, to, length, gap }), [date, from, to, length, gap]);
 
-  return <form action={action} className="mt-4 space-y-4">
+  // Submitted through onSubmit rather than <form action>: React resets a form after an action, which put the length
+  // and gap selects back to their first option on screen while the preview kept the old values.
+  return <form onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); startTransition(() => action(data)); }} className="mt-4 space-y-4">
     <div className="grid grid-cols-2 gap-3">
       <div className="col-span-2"><label htmlFor="slot-date" className={ui.label}>Date (KST)</label><input id="slot-date" name="date" type="date" required value={date} min={kstDateKey(new Date())} onChange={e => setDate(e.target.value)} className={ui.input} /></div>
       <div><label htmlFor="slot-from" className={ui.label}>From</label><input id="slot-from" name="from" type="time" step={300} required value={from} onChange={e => setFrom(e.target.value)} className={ui.input} /></div>

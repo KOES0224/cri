@@ -43,10 +43,13 @@ function footer(locale: "ko" | "en") {
     : `${companyLegalName("en")} · ${COMPANY.address.en} ${COMPANY.postalCode} · ${COMPANY.phone} · ${COMPANY.email}`;
 }
 
-export type ConsentNoticeChange = { channel: NoticeChannel; status: "GRANTED" | "WITHDRAWN"; at: Date };
+export type ConsentNoticeChange = { channel: NoticeChannel; status: "GRANTED" | "DECLINED" | "WITHDRAWN"; at: Date };
+
+const RESULT_KO = { GRANTED: "동의", DECLINED: "동의하지 않음 (수신 거부)", WITHDRAWN: "동의 철회 (수신 거부)" } as const;
+const RESULT_EN = { GRANTED: "agreed", DECLINED: "not agreed (declined)", WITHDRAWN: "withdrawn (unsubscribed)" } as const;
 
 /**
- * Result of a consent or a withdrawal, sent at once (the law allows 14 days). One email lists every item that changed.
+ * Result of a consent, a refusal or a withdrawal, sent at once (the law allows 14 days). One email lists every item that changed.
  * `unsubscribeUrl` is given while some consent still holds, so the one-click withdrawal is offered only when it does something.
  */
 export async function sendConsentResultNotice(input: { to: string; changes: ConsentNoticeChange[]; unsubscribeUrl: string | null }) {
@@ -55,12 +58,12 @@ export async function sendConsentResultNotice(input: { to: string; changes: Cons
   const at = changes.reduce((latest, c) => (c.at > latest ? c.at : latest), changes[0].at);
   const ko = [
     "안녕하세요, CRI입니다.",
-    "요청하신 광고성 정보 수신 동의 변경을 아래와 같이 처리했습니다.",
+    "광고성 정보 수신 동의 여부를 아래와 같이 처리했습니다.",
     "",
     `전송자: ${sender("ko")}`,
     `처리 일자: ${kstDate(at, "ko")} (한국 시간)`,
     "처리 내용:",
-    ...changes.map((c) => `- ${CHANNEL_KO[c.channel]}: ${c.status === "GRANTED" ? "동의" : "동의 철회 (수신 거부)"}`),
+    ...changes.map((c) => `- ${CHANNEL_KO[c.channel]}: ${RESULT_KO[c.status]}`),
     "처리 결과: 정상 처리",
     "",
     "동의 여부는 언제든 바꾸실 수 있습니다.",
@@ -70,12 +73,12 @@ export async function sendConsentResultNotice(input: { to: string; changes: Cons
   ];
   const en = [
     "Hello from CRI.",
-    "We have processed the change to your advertising email preferences.",
+    "We have recorded your choice about advertising email from CRI.",
     "",
     `Sender: ${sender("en")}`,
     `Date: ${kstDate(at, "en")} (Korea time)`,
     "Change:",
-    ...changes.map((c) => `- ${CHANNEL_EN[c.channel]}: ${c.status === "GRANTED" ? "agreed" : "withdrawn (unsubscribed)"}`),
+    ...changes.map((c) => `- ${CHANNEL_EN[c.channel]}: ${RESULT_EN[c.status]}`),
     "Result: processed",
     "",
     "You can change this at any time.",

@@ -1,7 +1,10 @@
 # Application steps and interview scheduling
 
 Admin: `/dashboard/applications-admin` (steps, interview links) and `/dashboard/interviews` (interview times).
-Applicant: `/interview/<token>` (no sign-in; Korean or English from the browser language).
+Applicant: the emailed link `/interview/<token>` (no sign-in; Korean or English from the browser language) puts the
+token in an httpOnly cookie and redirects to `/interview?v=<ref>`, so analytics and ad scripts never see the token
+(`src/lib/interview-link.ts`). Signed-in applicants reach the same page from their dashboard through
+`/interview/open/<applicationId>`; the calendar file is `/interview/calendar`.
 
 ## Steps
 
@@ -22,7 +25,9 @@ account has no application for that program.
 
 1. Add interview times at `/dashboard/interviews` (Korea time; overlapping times are refused).
 2. On an Applied row, **Pass screening & send interview link**: the application moves to Passed screening and the
-   applicant (account, student and parent emails) gets the link. **Copy link** gives the same link for KakaoTalk.
+   applicant (account, student and parent emails) gets the link. The confirm dialog says how many open times the
+   applicant can choose from, and asks first when there are none. **Copy link** gives the same link for KakaoTalk; a
+   link whose email failed shows "Link made, not emailed".
 3. The applicant picks a time. Bookings need 12 hours' notice; the applicant can change or cancel until 6 hours
    before. Admissions can cancel at any time from the applications list or the interviews page.
 4. When Google Calendar is configured (`GOOGLE_CALENDAR_CLIENT_ID`, `_SECRET`, `_REFRESH_TOKEN`, optional
@@ -33,7 +38,12 @@ account has no application for that program.
    Interview done and sends one reminder about a day before. The applications page runs the same check when it opens.
 
 A no-show still moves to Interview done; move the applicant back by hand if needed (moving back to Passed screening
-lets them book again).
+lets them book again). Moving an application to any other step before its booked time frees the time and deletes the
+calendar event without emailing the applicant.
+
+Applications that were already at the old "interview" stage before this feature show as Passed screening. Before
+relying on the applicant-facing wording, list them with `npx tsx scripts/interview-stage-check.ts` (dry run, live
+database) and, if their interviews already happened, move them with `--apply`.
 
 ## Deploying schema changes
 
