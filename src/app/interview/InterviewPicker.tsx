@@ -23,7 +23,8 @@ function localRange(start: Date, end: Date, zone: string | null, locale: Locale)
   } catch { return null; }
 }
 
-export default function InterviewPicker({ token, locale, firstName, programTitle, booking, slots }: { token: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
+/** `inviteRef` names the link (src/lib/interview-link.ts); the token itself stays in the httpOnly cookie, never on the page. */
+export default function InterviewPicker({ inviteRef, locale, firstName, programTitle, booking, slots }: { inviteRef: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
   const t = getDictionary(locale).interview;
   const router = useRouter();
   const [zone, setZone] = useState<string | null>(null);
@@ -66,7 +67,7 @@ export default function InterviewPicker({ token, locale, firstName, programTitle
     if (!selected) { setError(t.selectFirst); return; }
     setBusy("book"); setError(""); setFlash("");
     try {
-      const result = await bookInterviewTime(token, selected, zone);
+      const result = await bookInterviewTime(inviteRef, selected, zone);
       if (!result.ok) {
         setError(t.errors[result.code] ?? t.errors.failed);
         if (result.code === "slotTaken") router.refresh();
@@ -84,7 +85,7 @@ export default function InterviewPicker({ token, locale, firstName, programTitle
     if (!window.confirm(t.cancelConfirm)) return;
     setBusy("cancel"); setError(""); setFlash("");
     try {
-      const result = await cancelInterviewTime(token);
+      const result = await cancelInterviewTime(inviteRef);
       if (!result.ok) { setError(t.errors[result.code] ?? t.errors.failed); return; }
       setFlash(t.cancelled);
       setChanging(false);
@@ -116,7 +117,7 @@ export default function InterviewPicker({ token, locale, firstName, programTitle
           </div>
         </dl>
         <div className="mt-6 flex flex-wrap gap-2">
-          <a href={`/api/interview/${token}/ics`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"><CalendarPlus className="h-4 w-4" aria-hidden="true" />{t.addToCalendar}</a>
+          <a href={`/interview/calendar?v=${encodeURIComponent(inviteRef)}`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"><CalendarPlus className="h-4 w-4" aria-hidden="true" />{t.addToCalendar}</a>
           {booking.changeable && <button type="button" onClick={() => { setChanging(true); setFlash(""); setError(""); }} disabled={busy !== null} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50">{t.change}</button>}
           {booking.changeable && <button type="button" onClick={() => void cancel()} disabled={busy !== null} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50">{busy === "cancel" ? t.cancelling : t.cancelBooking}</button>}
         </div>

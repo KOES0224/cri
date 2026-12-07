@@ -1,6 +1,6 @@
 "use server";
 
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -8,7 +8,8 @@ import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
 import { allowRequest } from "@/lib/request-limit";
 import { SLOT_GAPS, SLOT_LENGTHS, validTimeZone } from "@/lib/interview-slots";
-import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validInviteToken, validSlotId, type BookingCode, type CancelCode } from "@/lib/interviews";
+import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validSlotId, type BookingCode, type CancelCode } from "@/lib/interviews";
+import { INTERVIEW_COOKIE, pickInviteToken, readInviteTokens, validInviteRef } from "@/lib/interview-link";
 
 /* Admin: interview times (/dashboard/interviews). */
 
@@ -69,7 +70,11 @@ export async function cancelSlotBooking(slotId: string): Promise<{ success: bool
   return { success: true };
 }
 
-/* Public (no sign-in): the applicant's page /interview/<token>. The token is the only key; requests are rate-limited. */
+/*
+ * Public (no sign-in): the applicant's page /interview?v=<ref>. The token is the only key; it comes from the httpOnly
+ * cookie the emailed link set (src/lib/interview-link.ts), the page only names which link with `ref`. Requests are
+ * rate-limited per link and per address.
+ */
 
 async function clientKey(): Promise<string> {
   try {
@@ -82,11 +87,20 @@ async function allowed(token: string): Promise<boolean> {
   return (await allowRequest("interview-token", token, 20, 600)) && (await allowRequest("interview-ip", await clientKey(), 60, 600));
 }
 
+/** The token behind the page's `ref`, from this browser's cookie. */
+async function tokenFor(ref: unknown): Promise<string | null> {
+  if (!validInviteRef(ref)) return null;
+  try {
+    return pickInviteToken(readInviteTokens((await cookies()).get(INTERVIEW_COOKIE)?.value), ref);
+  } catch { return null; }
+}
+
 export type BookTimeResult = { ok: true; changed: boolean; slot: { id: string; startsAt: string; endsAt: string; meetingLink: string | null } } | { ok: false; code: BookingCode | "rate" };
 
-/** Books or moves the interview. `timeZone` is the browser's zone, used only for the "your time" line of the email. */
-export async function bookInterviewTime(token: string, slotId: string, timeZone?: string | null): Promise<BookTimeResult> {
-  if (!validInviteToken(token)) return { ok: false, code: "invalidLink" };
+/** Books or moves the interview. `timeZone` is the browser's zone, used only for the "your time" lines of the emails. */
+export async function bookInterviewTime(ref: string, slotId: string, timeZone?: string | null): Promise<BookTimeResult> {
+  const token = await tokenFor(ref);
+  if (!token) return { ok: false, code: "invalidLink" };
   if (!validSlotId(slotId)) return { ok: false, code: "slotTaken" };
   if (!(await allowed(token))) return { ok: false, code: "rate" };
   const result = await bookSlot(token, slotId, { timeZone: validTimeZone(timeZone) ? timeZone : null });
@@ -96,8 +110,9 @@ export async function bookInterviewTime(token: string, slotId: string, timeZone?
 }
 
 /** Cancels the applicant's own booking (until 6 hours before it starts). */
-export async function cancelInterviewTime(token: string): Promise<{ ok: true } | { ok: false; code: CancelCode | "rate" }> {
-  if (!validInviteToken(token)) return { ok: false, code: "invalidLink" };
+export async function cancelInterviewTime(ref: string): Promise<{ ok: true } | { ok: false; code: CancelCode | "rate" }> {
+  const token = await tokenFor(ref);
+  if (!token) return { ok: false, code: "invalidLink" };
   if (!(await allowed(token))) return { ok: false, code: "rate" };
   const result = await cancelBookingByToken(token);
   if (result.ok) refreshInterviewViews();

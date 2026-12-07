@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import AdminLayout from "../_components/AdminLayout";
 import { ui, tone } from "../_components/admin-ui";
 import { STEP_META } from "@/lib/application-pipeline";
-import { completePastInterviews, getInterviewBoard, type BoardSlot } from "@/lib/interviews";
+import { completePastInterviews, getInterviewBoard, waitingToBook, type BoardSlot } from "@/lib/interviews";
 import { googleCalendarConfigured } from "@/lib/google-calendar";
 import { formatKstDayEn, kstDateKey, kstTime, kstParts } from "@/lib/interview-slots";
 import SlotForm from "./SlotForm";
@@ -27,9 +27,10 @@ export default async function InterviewsPage() {
   await requireAdmin();
   await completePastInterviews().catch(error => console.error("[interviews] completion failed:", error instanceof Error ? error.message : error));
   const now = new Date();
-  const [board, programs] = await Promise.all([
+  const [board, programs, waiting] = await Promise.all([
     getInterviewBoard(now),
     prisma.program.findMany({ where: { isPublished: true }, select: { id: true, title: true }, orderBy: { title: "asc" } }),
+    waitingToBook(),
   ]);
   const days = groupByDay(board.upcoming);
   const open = board.upcoming.filter(slot => !slot.booking).length;
@@ -54,11 +55,12 @@ export default async function InterviewsPage() {
           {google ? "Google Calendar is connected: each booking becomes an event with a Google Meet link (or your fixed meeting link) and Google sends the applicant an invitation." : "Google Calendar is not connected, so bookings get no Meet link automatically. Add a fixed meeting link above, or send one to the applicant yourself."}
           {" "}Applicants book at least 12 hours ahead and can change their time until 6 hours before. Bookings made more than a day ahead get a reminder email about 24 hours before; once the time has passed the application moves to Interview done by itself.
         </p>
+        {waiting > 0 && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">{waiting} applicant{waiting === 1 ? " is" : "s are"} at Passed screening without a booked time. Nobody is emailed when you add times: after adding some, send their link again with Resend link on the <Link href="/dashboard/applications-admin?step=SCREENED" prefetch={false} className="font-semibold underline">Passed screening list</Link>.</p>}
       </section>
 
       <section className={`${ui.card} overflow-hidden`} aria-labelledby="upcoming-times">
         <div className={ui.cardHeader}>
-          <div><h2 id="upcoming-times" className={ui.cardTitle}>Upcoming times</h2><p className={ui.cardLead}>{open} open · {booked} booked</p></div>
+          <div><h2 id="upcoming-times" className={ui.cardTitle}>Upcoming times</h2><p className={ui.cardLead}>{open} open · {booked} booked · {waiting} waiting to book</p></div>
         </div>
         {days.length === 0 ? <p className={ui.empty}>No upcoming interview times. Add some on the left.</p> : days.map(day => (
           <div key={day.key} className="border-b border-slate-200 last:border-b-0">

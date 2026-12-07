@@ -23,8 +23,15 @@ let mailFailure: string | null = null;
 const google = { inserts: [] as any[], patches: [] as any[], deletes: [] as any[], fail: false };
 let eventSeq = 0;
 
+// The browser's cookies as next/headers sees them in server actions and route handlers (the scheduling token lives there).
+const cookieJar = new Map<string, string>();
 require.cache[require.resolve('next-auth')] = { exports: { getServerSession: async () => session } } as any;
-require.cache[require.resolve('next/cache')] = { exports: { revalidatePath: () => {}, revalidateTag: () => {} } } as any;
+require.cache[require.resolve('next/cache')] = { exports: { revalidatePath: () => {}, revalidateTag: () => {}, unstable_cache: (fn: any) => fn } } as any;
+require.cache[require.resolve('next/headers')] = { exports: {
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: (name: string) => (cookieJar.has(name) ? { name, value: cookieJar.get(name) } : undefined) }),
+} } as any;
+require.cache[require.resolve('../src/lib/indexnow')] = { exports: { notifySearchEngines: () => {} } } as any;
 require.cache[require.resolve('../src/lib/notify')] = { exports: {
   ADMISSIONS_EMAIL: 'admissions@example.test',
   SITE_ORIGIN: 'https://example.test',
@@ -56,11 +63,19 @@ const overview = require('../src/lib/admin-overview');
 const { kstDateKey } = require('../src/lib/interview-slots');
 const adminActions = require('../src/app/actions/adminApplications');
 const interviewActions = require('../src/app/actions/interviews');
+const userActions = require('../src/app/actions/users');
+const programActions = require('../src/app/actions/programs');
+const link = require('../src/lib/interview-link');
+const sheet = require('../src/lib/admin-sheet');
+const { GET: openEmailedLink } = require('../src/app/interview/[token]/route');
+const { GET: openFromDashboard } = require('../src/app/interview/open/[applicationId]/route');
+const { GET: calendarFile } = require('../src/app/interview/calendar/route');
+const { NextRequest } = require('next/server');
 
 const key = randomUUID().replaceAll('-', '').slice(0, 10);
 const adminId = `adm-iv-${key}`;
 const admin = { id: adminId, name: 'QA Admin' };
-const programA = `iv-a-${key}`, programB = `iv-b-${key}`, programC = `iv-c-${key}`;
+const programA = `iv-a-${key}`, programB = `iv-b-${key}`, programC = `iv-c-${key}`, programD = `iv-d-${key}`, programE = `iv-e-${key}`;
 const SLOT_NOTE = `itest-${key}`;
 const STANDARD_STEPS = [
   { title: 'Application Submitted', status: 'COMPLETED', order: 1 },
@@ -106,14 +121,30 @@ async function holdSlot(slotId: string, applicationId: string, bookedAt: Date) {
   return slot;
 }
 
+/** A GET as the browser sends it, with the interview cookie of the jar. */
+function browserGet(path: string) {
+  const headers = new Headers();
+  const jar = cookieJar.get(link.INTERVIEW_COOKIE);
+  if (jar) headers.set('cookie', `${link.INTERVIEW_COOKIE}=${jar}`);
+  return new NextRequest(`https://example.test${path}`, { headers });
+}
+
+/** What the response would leave in the browser's jar. */
+function keepCookie(response: Response) {
+  const set = response.headers.get('set-cookie');
+  const match = set && new RegExp(`${link.INTERVIEW_COOKIE}=([^;]*)`).exec(set);
+  if (match) cookieJar.set(link.INTERVIEW_COOKIE, decodeURIComponent(match[1]));
+  return set;
+}
+
 async function cleanup() {
   const users = await db.user.findMany({ where: { OR: [{ id: { startsWith: `iv-${key}` } }, { id: adminId }] }, select: { id: true } });
-  const apps = await db.application.findMany({ where: { OR: [{ userId: { in: users.map(u => u.id) } }, { programId: { in: [programA, programB, programC] } }] }, select: { id: true } });
+  const apps = await db.application.findMany({ where: { OR: [{ userId: { in: users.map(u => u.id) } }, { programId: { in: [programA, programB, programC, programD, programE] } }] }, select: { id: true } });
   await db.interviewInvite.deleteMany({ where: { applicationId: { in: apps.map(a => a.id) } } });
   await db.interviewSlot.deleteMany({ where: { OR: [{ note: { startsWith: 'itest-' } }, { createdBy: { startsWith: 'adm-iv-' } }, { applicationId: { in: apps.map(a => a.id) } }] } });
   await db.contact.deleteMany({ where: { email: { contains: key } } });
   await db.user.deleteMany({ where: { id: { in: users.map(u => u.id) } } });
-  await db.program.deleteMany({ where: { id: { in: [programA, programB, programC] } } });
+  await db.program.deleteMany({ where: { id: { in: [programA, programB, programC, programD, programE] } } });
 }
 
 before(async () => {
@@ -126,6 +157,8 @@ before(async () => {
     { id: programA, title: 'QA Interview Program A', description: 'Local only', category: 'Winter', status: 'OPEN', endDate: future },
     { id: programB, title: 'QA Interview Program B', description: 'Local only', category: 'Winter', status: 'OPEN', endDate: future },
     { id: programC, title: 'QA Interview Program C', description: 'Local only', category: 'Winter', status: 'OPEN', endDate: future },
+    { id: programD, title: 'QA Interview Program D', description: 'Local only', category: 'Winter', status: 'OPEN', endDate: future },
+    { id: programE, title: 'QA Interview Program E', description: 'Local only', category: 'Winter', status: 'OPEN', endDate: future },
   ] });
   session = { user: { id: adminId, role: 'ADMIN', name: 'QA Admin' } };
 });
@@ -137,6 +170,7 @@ after(async () => {
 
 test('pass screening emails a link; resending reuses it; a new link switches the older one off', async () => {
   const app = await makeApplicant(1);
+  await makeSlot(36); // an open time, so the family can book something
   const result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt);
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal(result.step, 'SCREENED');
@@ -183,6 +217,68 @@ test('pass screening emails a link; resending reuses it; a new link switches the
   assert.equal(refused.success, false);
 });
 
+test('no open interview time: pass screening and send link ask first; counts follow the applicant page', async () => {
+  // Only this run's open times exist in the disposable database; take them away so program D has none.
+  await db.interviewSlot.deleteMany({ where: { applicationId: null, note: SLOT_NOTE } });
+  assert.equal(await interviews.openSlotCount(programD), 0, 'no other open time may exist in the test database');
+  const app = await makeApplicant(40, programD);
+  const refused = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt);
+  assert.deepEqual({ success: refused.success, code: refused.code }, { success: false, code: 'noOpenTimes' });
+  assert.match(refused.error, /no open interview times for QA Interview Program D/);
+  assert.equal((await current(app.id)).stage, 'REVIEW', 'nothing changed');
+  assert.equal(await db.interviewInvite.count({ where: { applicationId: app.id } }), 0);
+
+  // Confirmed by the admin: moved and emailed anyway.
+  const sent = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, { allowWithoutTimes: true });
+  assert.equal(sent.success, true, JSON.stringify(sent));
+  assert.equal(sent.emailed, true);
+  const resend = await adminActions.sendInterviewLink(app.id);
+  assert.equal(resend.code, 'noOpenTimes');
+  assert.equal((await adminActions.sendInterviewLink(app.id, { allowWithoutTimes: true })).success, true);
+
+  // Counts use the same rules as the applicant's page: own program or any program, 12+ hours ahead, not taken.
+  const own = await makeSlot(30, 30, { programId: programD });
+  await makeSlot(31, 30, { programId: programE });
+  await makeSlot(6, 30, { programId: programD }); // too soon to book
+  assert.equal(await interviews.openSlotCount(programD), 1);
+  let counts = await interviews.openSlotCounts([programD, programE, programC]);
+  assert.deepEqual([counts.get(programD), counts.get(programE), counts.get(programC)], [1, 1, 0]);
+  await makeSlot(32);
+  counts = await interviews.openSlotCounts([programD, programE, programC]);
+  assert.deepEqual([counts.get(programD), counts.get(programE), counts.get(programC)], [2, 2, 1]);
+  assert.deepEqual((await interviews.openSlotsFor({ programId: programD })).map((slot: any) => slot.id).sort(), (await db.interviewSlot.findMany({ where: { note: SLOT_NOTE, applicationId: null, startsAt: { gt: new Date(Date.now() + 12 * H) }, OR: [{ programId: null }, { programId: programD }] }, select: { id: true } })).map(slot => slot.id).sort());
+  assert.ok((await interviews.openSlotsFor({ programId: programD })).some((slot: any) => slot.id === own.id));
+  assert.equal((await adminActions.sendInterviewLink(app.id)).success, true, 'with open times no confirmation is needed');
+});
+
+test('a link whose email failed is not shown as emailed; a later send that works is', async () => {
+  await makeSlot(34);
+  const app = await makeApplicant(41);
+  mailFailure = 'rate_limit_exceeded';
+  let result: any;
+  try { result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt); } finally { mailFailure = null; }
+  assert.equal(result.success, true, 'the step still moves');
+  assert.equal(result.emailed, false);
+  assert.match(result.warning, /email was not sent \(rate_limit_exceeded\)/);
+  const invite = await db.interviewInvite.findFirstOrThrow({ where: { applicationId: app.id } });
+  assert.equal(invite.sentTo, null);
+  let info = (await interviews.interviewInfoFor([app.id])).get(app.id);
+  assert.equal(info.invite.emailed, false, 'the list says "Link made, not emailed"');
+
+  mailFailure = 'send failed';
+  try { assert.equal((await adminActions.sendInterviewLink(app.id)).success, false); } finally { mailFailure = null; }
+  assert.equal((await db.interviewInvite.findUniqueOrThrow({ where: { token: invite.token } })).sentTo, null);
+
+  const resent = await adminActions.sendInterviewLink(app.id);
+  assert.equal(resent.success, true);
+  const after = await db.interviewInvite.findUniqueOrThrow({ where: { token: invite.token } });
+  assert.equal(after.sentTo, [emails(41).account, emails(41).student, emails(41).parent].join(', '));
+  info = (await interviews.interviewInfoFor([app.id])).get(app.id);
+  assert.equal(info.invite.emailed, true);
+  assert.equal(info.invite.path, `/interview/open/${app.id}`, 'the dashboards link by application, never by token');
+  assert.ok(!info.invite.path.includes(invite.token));
+});
+
 test('two applicants claiming the same time: exactly one wins and gets the calendar event', async () => {
   const a = await screened(2), b = await screened(3);
   const slot = await makeSlot(48);
@@ -192,6 +288,7 @@ test('two applicants claiming the same time: exactly one wins and gets the calen
   const winner = results[0].ok ? a : b;
   const held = await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } });
   assert.equal(held.applicationId, winner.app.id);
+  assert.equal(held.bookedTimeZone, winner === a ? 'America/New_York' : null, 'the booking keeps the browser zone for later emails');
   assert.match(held.calendarEventId ?? '', /^evt-/);
   assert.match(held.meetLink ?? '', /^https:\/\/meet\.google\.com\//);
   assert.equal((await current(winner.app.id)).interviewDate?.getTime(), slot.startsAt.getTime());
@@ -283,6 +380,7 @@ test('the applicant can change or cancel until 6 hours before; admissions can ca
   const apology = mails.at(-1)!;
   assert.match(apology.subject, /Interview booking cancelled/);
   assert.match(apology.text, /We are sorry/);
+  assert.match(apology.text, /인터뷰 시간\(.*, 한국 시간\)을 취소/, 'the Korean time says it is Korea time');
   assert.ok(apology.text.includes(`https://example.test/interview/${e.token}`), 'same link to choose again');
 
   // Far enough ahead, the applicant cancels by themselves; Google tells the attendees.
@@ -330,6 +428,7 @@ test('one reminder per booking, about a day ahead, never twice', async () => {
   const now = new Date();
   const soon = await makeSlot(20);
   await holdSlot(soon.id, h.app.id, new Date(now.getTime() - 2 * 86400_000));
+  await db.interviewSlot.update({ where: { id: soon.id }, data: { bookedTimeZone: 'America/Los_Angeles' } });
   const lateSlot = await makeSlot(21);
   await holdSlot(lateSlot.id, late.app.id, new Date(now.getTime() - H)); // booked less than a day before the start
   const before = mails.length;
@@ -338,6 +437,8 @@ test('one reminder per booking, about a day ahead, never twice', async () => {
   const reminders = mails.slice(before).filter(m => /Interview reminder/.test(m.subject));
   assert.equal(reminders.length, 1);
   assert.ok(JSON.stringify(reminders[0].to).includes(emails(9).account));
+  assert.match(reminders[0].text, /현지 시간: .*America\/Los_Angeles/);
+  assert.match(reminders[0].text, /Your time: .*America\/Los_Angeles/);
   assert.ok((await db.interviewSlot.findUniqueOrThrow({ where: { id: soon.id } })).reminderSentAt);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: lateSlot.id } })).reminderSentAt, null);
   assert.equal((await interviews.sendDueReminders(now)).sent, 0);
@@ -351,7 +452,7 @@ test('one reminder per booking, about a day ahead, never twice', async () => {
   assert.equal((await interviews.sendDueReminders(now)).sent, 1);
 });
 
-test('step changes: Enrolled needs the confirmation; going back frees a booked time quietly; forward keeps it', async () => {
+test('step changes: Enrolled needs the confirmation; any move away frees a booked time quietly', async () => {
   const k = await screened(12);
   const slotK = await makeSlot(80);
   assert.equal((await interviews.bookSlot(k.token, slotK.id)).ok, true);
@@ -366,15 +467,41 @@ test('step changes: Enrolled needs the confirmation; going back frees a booked t
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventK, updates: 'none' });
   assert.equal(mails.length, mailCount, 'no email to the applicant');
   const kSteps = await db.applicationStep.findMany({ where: { applicationId: k.app.id }, orderBy: { order: 'asc' } });
-  assert.deepEqual(kSteps.map(s => s.status), ['COMPLETED', 'COMPLETED', 'UPCOMING', 'UPCOMING']);
+  assert.deepEqual(kSteps.map(s => s.status), ['COMPLETED', 'IN_PROGRESS', 'UPCOMING', 'UPCOMING'], 'back to "Under review": the review is in progress again');
 
+  // Forward before the booked time (interviewed another way, or decided without it): the time is released too.
   const m = await screened(13);
   const slotM = await makeSlot(82);
   assert.equal((await interviews.bookSlot(m.token, slotM.id)).ok, true);
+  const eventM = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotM.id } })).calendarEventId;
+  const mailsM = mails.length;
   const done = await adminActions.setApplicationStep(m.app.id, 'INTERVIEWED', (await current(m.app.id)).updatedAt);
   assert.equal(done.success, true);
-  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotM.id } })).applicationId, m.app.id, 'kept as history');
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotM.id } })).applicationId, null, 'a time that has not started is freed');
+  assert.equal((await current(m.app.id)).interviewDate, null);
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventM, updates: 'none' });
+  assert.equal(mails.length, mailsM, 'no email to the applicant');
+  assert.ok((await interviews.openSlotsFor({ programId: programA })).some((slot: any) => slot.id === slotM.id), 'offered to others again');
+  const audit = await db.userActivity.findFirstOrThrow({ where: { userId: m.app.userId, action: 'STATUS_CHANGE' }, orderBy: { createdAt: 'desc' } });
+  assert.match(audit.content!, /Step: Passed screening → Interview done[\s\S]*Booked interview released/);
   assert.equal(await db.interviewInvite.count({ where: { applicationId: m.app.id, revokedAt: null } }), 0);
+
+  // An interview that has started stays attached as history.
+  const live = await screened(21);
+  const slotLive = await makeSlot(-0.25, 45);
+  await holdSlot(slotLive.id, live.app.id, new Date(Date.now() - 86400_000));
+  assert.equal((await adminActions.setApplicationStep(live.app.id, 'INTERVIEWED', (await current(live.app.id)).updatedAt)).success, true);
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotLive.id } })).applicationId, live.app.id);
+
+  // A future booking left on a later step (data from before this rule) is freed by a move to Not accepted too.
+  const old = await screened(22);
+  await adminActions.setApplicationStep(old.app.id, 'INTERVIEWED', (await current(old.app.id)).updatedAt);
+  const slotOld = await makeSlot(84);
+  await holdSlot(slotOld.id, old.app.id, new Date());
+  await db.interviewSlot.update({ where: { id: slotOld.id }, data: { calendarEventId: 'evt-left-behind' } });
+  assert.equal((await adminActions.setApplicationStep(old.app.id, 'NOT_ACCEPTED', (await current(old.app.id)).updatedAt)).success, true);
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotOld.id } })).applicationId, null);
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: 'evt-left-behind', updates: 'none' });
   const offered = await adminActions.setApplicationStep(m.app.id, 'OFFERED', done.updatedAt);
   assert.equal(offered.success, true);
   assert.deepEqual({ status: offered.status, stage: offered.stage }, { status: 'ACCEPTED', stage: 'PAYMENT' });
@@ -448,14 +575,17 @@ test('interview times are added in batches; overlapping batches are refused, als
 test('public actions: booking through the page action, rate limit and bad input', async () => {
   const q = await screened(17);
   const slot = await makeSlot(90);
-  assert.deepEqual(await interviewActions.bookInterviewTime('not-a-token', slot.id), { ok: false, code: 'invalidLink' });
-  const booked = await interviewActions.bookInterviewTime(q.token, slot.id, 'Europe/London');
+  cookieJar.set(link.INTERVIEW_COOKIE, link.rememberInviteToken(undefined, q.token));
+  const ref = link.inviteRef(q.token);
+  assert.deepEqual(await interviewActions.bookInterviewTime('not-a-ref', slot.id), { ok: false, code: 'invalidLink' });
+  assert.deepEqual(await interviewActions.bookInterviewTime(q.token, slot.id), { ok: false, code: 'invalidLink' }, 'the token itself is never sent by the page');
+  const booked = await interviewActions.bookInterviewTime(ref, slot.id, 'Europe/London');
   assert.equal(booked.ok, true, JSON.stringify(booked));
   assert.equal(booked.slot.startsAt, slot.startsAt.toISOString());
-  assert.deepEqual(await interviewActions.cancelInterviewTime(q.token), { ok: true });
+  assert.deepEqual(await interviewActions.cancelInterviewTime(ref), { ok: true });
   // 20 requests per link per 10 minutes (booking and cancelling together).
   const answers = [];
-  for (let i = 0; i < 19; i++) answers.push(await interviewActions.cancelInterviewTime(q.token));
+  for (let i = 0; i < 19; i++) answers.push(await interviewActions.cancelInterviewTime(ref));
   assert.deepEqual(answers.slice(0, 18).map((a: any) => a.code), Array(18).fill('noBooking'));
   assert.deepEqual(answers[18], { ok: false, code: 'rate' });
 });
@@ -468,12 +598,171 @@ test('deleting an application frees its time; a booking left by a deleted accoun
   assert.equal((await adminActions.deleteApplication(r.app.id)).success, true);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotR.id } })).applicationId, null);
   assert.equal(google.deletes.at(-1).sendUpdates, 'none');
+  const eventS = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotS.id } })).calendarEventId;
   await db.user.delete({ where: { id: s.app.userId } }); // cascades to the application, not to the slot
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotS.id } })).applicationId, s.app.id);
+  const deletes = google.deletes.length;
   const board = await interviews.getInterviewBoard();
   const row = board.upcoming.find((slot: any) => slot.id === slotS.id);
   assert.equal(row.booking, null);
-  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotS.id } })).applicationId, null);
+  const freed = await db.interviewSlot.findUniqueOrThrow({ where: { id: slotS.id } });
+  assert.deepEqual({ app: freed.applicationId, event: freed.calendarEventId }, { app: null, event: null });
+  assert.equal(google.deletes.length, deletes + 1, 'the orphaned Google event is deleted');
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventS, updates: 'none' });
+  await Promise.all([interviews.getInterviewBoard(), interviews.releaseOrphanedBookings()]);
+  assert.equal(google.deletes.length, deletes + 1, 'never twice');
+});
+
+test('deleting an account or a program in the dashboard frees its interview times and deletes their events', async () => {
+  const t = await screened(43);
+  const slotT = await makeSlot(99);
+  assert.equal((await interviews.bookSlot(t.token, slotT.id)).ok, true);
+  const eventT = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotT.id } })).calendarEventId;
+  assert.equal((await userActions.deleteUser(t.app.userId)).success, true);
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotT.id } })).applicationId, null);
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventT, updates: 'none' });
+
+  const u = await screened(44, programE);
+  const slotU = await makeSlot(101, 30, { programId: programE });
+  assert.equal((await interviews.bookSlot(u.token, slotU.id)).ok, true);
+  const eventU = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotU.id } })).calendarEventId;
+  const openE = await makeSlot(103, 30, { programId: programE });
+  const anyProgram = await makeSlot(105);
+  assert.equal((await programActions.deleteProgram(programE)).success, true);
+  assert.equal(await db.interviewSlot.count({ where: { id: { in: [slotU.id, openE.id] } } }), 0, "the program's own times go with it");
+  assert.equal(await db.interviewSlot.count({ where: { id: anyProgram.id } }), 1);
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventU, updates: 'none' });
+});
+
+test('a mistaken decline, reopened: the applicant tracker follows the step again', async () => {
+  const app = await makeApplicant(42);
+  const statuses = async () => (await db.applicationStep.findMany({ where: { applicationId: app.id }, orderBy: { order: 'asc' } })).map(step => step.status);
+  const no = await adminActions.setApplicationStep(app.id, 'NOT_ACCEPTED', app.updatedAt);
+  assert.deepEqual(await statuses(), ['COMPLETED', 'COMPLETED', 'WAIVED', 'COMPLETED']);
+  const back = await adminActions.setApplicationStep(app.id, 'APPLIED', no.updatedAt);
+  assert.deepEqual(await statuses(), ['COMPLETED', 'IN_PROGRESS', 'UPCOMING', 'UPCOMING'], 'matches the "Under review" badge');
+  const screenedAgain = await adminActions.setApplicationStep(app.id, 'SCREENED', back.updatedAt);
+  assert.deepEqual(await statuses(), ['COMPLETED', 'COMPLETED', 'IN_PROGRESS', 'UPCOMING']);
+  const done = await adminActions.setApplicationStep(app.id, 'INTERVIEWED', screenedAgain.updatedAt);
+  assert.deepEqual(await statuses(), ['COMPLETED', 'COMPLETED', 'COMPLETED', 'IN_PROGRESS']);
+  // An interview step an administrator waived stays waived.
+  const interviewStep = await db.applicationStep.findFirstOrThrow({ where: { applicationId: app.id, title: 'Admissions Interview' } });
+  assert.equal((await adminActions.updateApplicationStepStatus(interviewStep.id, 'WAIVED')).success, true);
+  await adminActions.setApplicationStep(app.id, 'OFFERED', done.updatedAt);
+  assert.deepEqual(await statuses(), ['COMPLETED', 'COMPLETED', 'WAIVED', 'COMPLETED']);
+});
+
+test('the emailed link keeps the token out of every page address; the page and its actions read it from the cookie', async () => {
+  cookieJar.clear();
+  const v = await screened(45);
+  const slot = await makeSlot(107);
+  const opened = await openEmailedLink(browserGet(`/interview/${v.token}`), { params: Promise.resolve({ token: v.token }) });
+  assert.equal(opened.status, 303);
+  const ref = link.inviteRef(v.token);
+  assert.equal(opened.headers.get('location'), `https://example.test/interview?v=${ref}`);
+  assert.ok(!opened.headers.get('location')!.includes(v.token));
+  assert.equal(opened.headers.get('referrer-policy'), 'no-referrer');
+  const setCookie = keepCookie(opened)!;
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /Path=\/interview/);
+  assert.match(setCookie, /SameSite=lax/i);
+  assert.deepEqual(link.readInviteTokens(cookieJar.get(link.INTERVIEW_COOKIE)), [v.token]);
+  const bad = await openEmailedLink(browserGet('/interview/short'), { params: Promise.resolve({ token: 'short' }) });
+  assert.equal(bad.headers.get('location'), 'https://example.test/interview?link=invalid');
+  assert.equal(bad.headers.get('set-cookie'), null);
+
+  // The page names the link by ref; the actions and the calendar file take the token from the cookie.
+  const booked = await interviewActions.bookInterviewTime(ref, slot.id, 'Asia/Tokyo');
+  assert.equal(booked.ok, true, JSON.stringify(booked));
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } })).bookedTimeZone, 'Asia/Tokyo');
+  const ics = await calendarFile(new Request(`https://example.test/interview/calendar?v=${ref}`));
+  assert.equal(ics.status, 200);
+  assert.match(await ics.text(), /^BEGIN:VCALENDAR/);
+  // The same address in a browser without the cookie (a copied address bar) opens nothing.
+  const saved = cookieJar.get(link.INTERVIEW_COOKIE)!;
+  cookieJar.clear();
+  assert.equal((await calendarFile(new Request(`https://example.test/interview/calendar?v=${ref}`))).status, 404);
+  assert.deepEqual(await interviewActions.cancelInterviewTime(ref), { ok: false, code: 'invalidLink' });
+  cookieJar.set(link.INTERVIEW_COOKIE, saved);
+
+  // A second application's link in the same browser: both stay usable, each by its own ref.
+  const w = await screened(46);
+  keepCookie(await openEmailedLink(browserGet(`/interview/${w.token}`), { params: Promise.resolve({ token: w.token }) }));
+  assert.deepEqual(link.readInviteTokens(cookieJar.get(link.INTERVIEW_COOKIE)), [w.token, v.token]);
+  assert.deepEqual(await interviewActions.cancelInterviewTime(link.inviteRef(w.token)), { ok: false, code: 'noBooking' });
+  assert.deepEqual(await interviewActions.cancelInterviewTime(ref), { ok: true });
+});
+
+test('the dashboard button opens the interview page by application, for the applicant and their guardian only', async () => {
+  cookieJar.clear();
+  const x = await screened(47);
+  const call = (id: string) => openFromDashboard(browserGet(`/interview/open/${id}`), { params: Promise.resolve({ applicationId: id }) });
+  try {
+    session = null;
+    let res = await call(x.app.id);
+    assert.equal(res.headers.get('location'), `https://example.test/auth/login?callbackUrl=${encodeURIComponent(`/interview/open/${x.app.id}`)}`);
+    session = { user: { id: x.app.userId, role: 'STUDENT' } };
+    res = await call(x.app.id);
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get('location'), `https://example.test/interview?v=${link.inviteRef(x.token)}`);
+    keepCookie(res);
+    assert.deepEqual(link.readInviteTokens(cookieJar.get(link.INTERVIEW_COOKIE)), [x.token]);
+
+    cookieJar.clear();
+    const other = `iv-${key}-other`, guardian = `iv-${key}-guardian`;
+    await db.user.createMany({ data: [{ id: other, email: `${other}@example.test`, role: 'STUDENT' }, { id: guardian, email: `${guardian}@example.test`, role: 'PARENT' }] });
+    session = { user: { id: other, role: 'STUDENT' } };
+    res = await call(x.app.id);
+    assert.equal(res.headers.get('location'), 'https://example.test/dashboard');
+    assert.equal(res.headers.get('set-cookie'), null);
+    await db.user.update({ where: { id: x.app.userId }, data: { parentId: guardian } });
+    session = { user: { id: guardian, role: 'PARENT' } };
+    res = await call(x.app.id);
+    assert.equal(res.headers.get('location'), `https://example.test/interview?v=${link.inviteRef(x.token)}`);
+  } finally {
+    session = { user: { id: adminId, role: 'ADMIN', name: 'QA Admin' } };
+  }
+});
+
+test('the sheet shows the booking and the link; a booked interview date cannot be typed over', async () => {
+  const y = await screened(48);
+  const slot = await makeSlot(109);
+  assert.equal((await interviews.bookSlot(y.token, slot.id)).ok, true);
+  const refused = await adminActions.updateApplicationProcessingFields(y.app.id, { interviewDate: new Date('2026-12-30') }, (await current(y.app.id)).updatedAt);
+  assert.equal(refused.success, false);
+  assert.match(refused.error, /booked interview/);
+  assert.equal((await current(y.app.id)).interviewDate?.getTime(), slot.startsAt.getTime());
+  const data = await sheet.getApplicationsSheetData();
+  const row = data.rows.find((r: any) => r.id === y.app.id);
+  assert.deepEqual(row.interview.slot, { startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() });
+  assert.equal(row.interview.link, 'emailed');
+  assert.ok(row.interview.linkSentAt);
+  assert.equal(typeof row.openTimes, 'number');
+  const z = await makeApplicant(49);
+  assert.equal((await adminActions.updateApplicationProcessingFields(z.id, { interviewDate: new Date('2026-12-30') }, z.updatedAt)).success, true, 'without a booking the date stays editable');
+});
+
+test('applications screened before the links: listed for the owner; the applicant sees the date set by hand, not a promised link', async () => {
+  const legacy = async (n: number, interviewDate: Date | null) => {
+    const app = await makeApplicant(n);
+    return db.application.update({ where: { id: app.id }, data: { stage: 'INTERVIEW', interviewDate } });
+  };
+  const past = await legacy(50, new Date(Date.now() - 3 * 86400_000));
+  const future = await legacy(51, new Date(Date.now() + 5 * 86400_000));
+  const none = await legacy(52, null);
+  const linked = await screened(53);
+  const ids = [past.id, future.id, none.id, linked.app.id];
+  const rows = (await interviews.screenedWithoutLinks()).filter((row: any) => ids.includes(row.id));
+  assert.deepEqual(rows.map((row: any) => `${row.id}:${row.dayOver}`).sort(), [`${past.id}:true`, `${future.id}:false`, `${none.id}:false`].sort());
+  const info = await interviews.interviewInfoFor([past.id, none.id, linked.app.id]);
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(past.id)), { chooseUrl: null, booked: null, manual: { date: past.interviewDate!.toISOString(), over: true } });
+  const ahead = (await interviews.interviewInfoFor([future.id])).get(future.id);
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', ahead).manual, { date: future.interviewDate!.toISOString(), over: false });
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(none.id)), { chooseUrl: null, booked: null, manual: null });
+  assert.equal(interviews.applicantInterviewView('SCREENED', info.get(linked.app.id)).chooseUrl, `/interview/open/${linked.app.id}`);
+  // What scripts/interview-stage-check.ts --apply does with a past one.
+  await workflow.changeApplicationStep(past.id, 'INTERVIEWED', { id: 'script', name: 'Interview stage check' }, past.updatedAt);
+  assert.ok(!(await interviews.screenedWithoutLinks()).some((row: any) => row.id === past.id));
 });
 
 test('“Started, not submitted” lists drafts without an application for the same program', async () => {

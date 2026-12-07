@@ -9,7 +9,7 @@ import DraftsTable from "./DraftsTable";
 import { ui } from "../_components/admin-ui";
 import { PIPELINE_STEPS, STEP_META, countSteps, isPipelineStep, stepWhere, type PipelineStep } from "@/lib/application-pipeline";
 import { countStartedDrafts, getStartedDrafts } from "@/lib/admin-overview";
-import { completePastInterviews, interviewInfoFor, parseApplicationForm, studentNameOf } from "@/lib/interviews";
+import { completePastInterviews, interviewInfoFor, openSlotCounts, parseApplicationForm, studentNameOf } from "@/lib/interviews";
 
 export const dynamic = "force-dynamic";
 
@@ -65,7 +65,10 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
       prisma.application.findMany({ where, take: PAGE_SIZE, skip: (page - 1) * PAGE_SIZE, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, status: true, stage: true, updatedAt: true, createdAt: true, content: true, interviewDate: true, user: { select: { id: true, name: true, email: true, image: true, studentCode: true, role: true } }, studentId: true, student: { select: { id: true, name: true, studentCode: true } }, program: { select: { id: true, title: true } }, steps: { orderBy: { order: "asc" }, select: { id: true, title: true, status: true, order: true } } } }),
       prisma.application.count({ where }),
     ]);
-    const interviews = await interviewInfoFor(applications.map(app => app.id));
+    const [interviews, openTimes] = await Promise.all([
+      interviewInfoFor(applications.map(app => app.id)),
+      openSlotCounts(applications.map(app => app.program.id)),
+    ]);
     const rows: AdminApplicationRow[] = applications.map(({ content: raw, ...app }) => {
       const form = parseApplicationForm(raw);
       const info = interviews.get(app.id);
@@ -81,6 +84,7 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
           inviteUrl: info?.invite?.url ?? null,
           inviteSentAt: info?.invite?.emailed ? info.invite.sentAt.toISOString() : null,
           slot: info?.slot ? { startsAt: info.slot.startsAt.toISOString(), endsAt: info.slot.endsAt.toISOString(), meetingLink: info.slot.meetingLink } : null,
+          openTimes: openTimes.get(app.program.id) ?? 0,
         },
       };
     });

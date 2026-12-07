@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageSquare, Map, Send, Trash2, XSquare } from "lucide-react";
 import StudentAccountControl from "./StudentAccountControl";
-import InterviewCell from "./InterviewCell";
+import InterviewCell, { type InterviewNote } from "./InterviewCell";
 import { updateApplicationStepStatus, setApplicationStep, addUserComment, deleteApplication } from "@/app/actions/adminApplications";
 import { sendMessage } from "@/app/actions/messages";
 import { PIPELINE_STEPS, STEP_META, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
@@ -27,7 +27,8 @@ export type AdminApplicationRow = {
   steps: Array<{ id: string; title: string; status: string; order: number }>;
   resumeUrl: string;
   resumeDriveUrl: string;
-  interview: { inviteUrl: string | null; inviteSentAt: string | null; slot: { startsAt: string; endsAt: string; meetingLink: string | null } | null };
+  /** inviteUrl: the current link (absolute, for Copy link); inviteSentAt: the last email that went out with it; openTimes: times an applicant of this program could book now. */
+  interview: { inviteUrl: string | null; inviteSentAt: string | null; slot: { startsAt: string; endsAt: string; meetingLink: string | null } | null; openTimes: number };
 };
 
 // Variants of the shared classes (replacing a class, never stacking two values of one property).
@@ -56,6 +57,12 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
 
   const patchRow = (id: string, patch: Partial<AdminApplicationRow>) => setApplications(prev => prev.map(app => app.id === id ? { ...app, ...patch } : app));
 
+  // Results of the interview buttons. Kept here, above the table, so they stay after the refresh even when the row
+  // has left the current tab (Applied → Passed screening); newest first, until dismissed.
+  const noteSeq = useRef(0);
+  const [notices, setNotices] = useState<Array<InterviewNote & { id: number }>>([]);
+  const addNotice = (note: InterviewNote) => setNotices(prev => [{ ...note, id: ++noteSeq.current }, ...prev].slice(0, 5));
+
   const handleDelete = async (appId: string) => {
     if (!confirm("Are you sure you want to permanently delete this application and all associated steps? This action cannot be undone.")) return;
     const previous = applications;
@@ -76,9 +83,10 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
       if (!window.confirm(ENROLL_CONFIRM)) return;
       confirmed = true;
     }
+    // Any move away from Passed screening releases a booked time that has not started (src/lib/interview-rules.ts).
     const booked = app.interview.slot && new Date(app.interview.slot.startsAt).getTime() > Date.now();
-    if (current === "SCREENED" && booked && (next === "APPLIED" || next === "NOT_ACCEPTED")) {
-      if (!window.confirm(`This frees the interview time ${app.studentName || app.user.name || "the applicant"} booked (${formatKST(app.interview.slot!.startsAt, "MMM d, HH:mm")} KST) and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
+    if (booked && next !== "SCREENED") {
+      if (!window.confirm(`${app.studentName || app.user.name || "This applicant"} has an interview booked for ${formatKST(app.interview.slot!.startsAt, "MMM d, HH:mm")} KST. Moving to ${STEP_META[next].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
     }
     markSaving(app.id, true);
     patchRow(app.id, stepFields(next));
@@ -120,9 +128,24 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
 
   return (
     <div className="relative">
+      {notices.length > 0 && (
+        <ul aria-live="polite" className="space-y-1.5 border-b border-slate-200 bg-slate-50 px-5 py-3">
+          {notices.map(note => (
+            <li key={note.id} role="status" className={`flex items-start justify-between gap-3 rounded-lg px-3 py-2 text-sm ${note.ok ? "bg-emerald-50 text-emerald-800" : "bg-rose-50 text-rose-800"}`}>
+              <span>{note.text}</span>
+              <button type="button" onClick={() => setNotices(prev => prev.filter(item => item.id !== note.id))} className="shrink-0 text-xs font-semibold opacity-70 hover:opacity-100" aria-label="Dismiss">Dismiss</button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className={ui.tableWrap}>
-        {/* Fits a 1280px window next to the 240px sidebar; narrower windows scroll sideways instead of squeezing. */}
-        <table className={`${ui.table} min-w-[920px]`}>
+        {/*
+          Fits the 976px content area of a 1280px window (240px sidebar): each column's width is set on a block inside
+          the cell, since table cells ignore max-width. Applicant ≥200, program ≤204, step 176, interview 240,
+          actions 82 (icons two by two): about 935px with a guardian row and a long program title. Narrower windows
+          scroll sideways instead of squeezing.
+        */}
+        <table className={`${ui.table} min-w-[880px]`}>
           <thead className={ui.thead}>
             <tr>
               <th className={ui.th}>Applicant</th>
@@ -146,35 +169,37 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
                     <div className="flex items-start gap-3">
                       {app.user.image ? <img src={app.user.image} className="mt-0.5 h-8 w-8 shrink-0 rounded-full" alt="" /> : <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">{app.user.name?.charAt(0).toUpperCase() || "U"}</div>}
                       <div className="min-w-0">
-                        <Link href={`/dashboard/users/${app.user.id}`} className="block font-semibold text-slate-900 hover:text-blue-700">{app.user.name || app.user.email}</Link>
+                        <Link href={`/dashboard/users/${app.user.id}`} className="block font-semibold text-slate-900 wrap-anywhere hover:text-blue-700">{app.user.name || app.user.email}</Link>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-400">{app.user.role === "PARENT" ? "Parent / agency" : app.user.studentCode || "No code"}</div>
                         {showStudent && <div className="mt-0.5 text-xs text-slate-500">Student: {app.studentName}</div>}
                         <StudentAccountControl application={app} />
                       </div>
                     </div>
                   </td>
-                  <td className={`${ui.td} min-w-[160px] max-w-[220px]`}>
-                    <div className="truncate text-slate-700" title={app.program.title}>{app.program.title}</div>
-                    <div className="mt-0.5 whitespace-nowrap text-xs text-slate-400">Submitted {formatKST(app.createdAt, "MMM d, yyyy")}</div>
-                    {(app.resumeUrl || app.resumeDriveUrl) && (
-                      <div className="mt-1 flex gap-3 text-xs font-semibold">
-                        {app.resumeUrl && <a href={app.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">Resume PDF</a>}
-                        {app.resumeDriveUrl && <a href={app.resumeDriveUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-700 hover:underline">Drive</a>}
-                      </div>
-                    )}
+                  <td className={ui.td}>
+                    <div className="max-w-[172px]">
+                      <div className="line-clamp-2 break-words text-slate-700" title={app.program.title}>{app.program.title}</div>
+                      <div className="mt-0.5 whitespace-nowrap text-xs text-slate-400">Submitted {formatKST(app.createdAt, "MMM d, yyyy")}</div>
+                      {(app.resumeUrl || app.resumeDriveUrl) && (
+                        <div className="mt-1 flex gap-3 text-xs font-semibold">
+                          {app.resumeUrl && <a href={app.resumeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">Resume PDF</a>}
+                          {app.resumeDriveUrl && <a href={app.resumeDriveUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-700 hover:underline">Drive</a>}
+                        </div>
+                      )}
+                    </div>
                   </td>
-                  <td className={`${ui.td} whitespace-nowrap`}>
+                  <td className={ui.td}>
                     <label htmlFor={`step-${app.id}`} className="sr-only">Step for {app.user.name || app.user.email}</label>
-                    <select id={`step-${app.id}`} disabled={busy} value={step} onChange={e => void handleStepChange(app, e.target.value as PipelineStep)} className={`w-40 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-semibold hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:opacity-60 ${tone[STEP_META[step].tone]}`}>
+                    <select id={`step-${app.id}`} disabled={busy} value={step} onChange={e => void handleStepChange(app, e.target.value as PipelineStep)} className={`w-36 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-semibold hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:opacity-60 ${tone[STEP_META[step].tone]}`}>
                       {PIPELINE_STEPS.map(s => <option key={s} value={s}>{STEP_META[s].label}</option>)}
                     </select>
-                    <div className="mt-1 text-[11px] text-slate-400">{currentTimeline ? `Timeline: ${currentTimeline.title}` : app.steps.length ? "Timeline complete" : "No timeline"}</div>
+                    <div className="mt-1 w-36 text-[11px] text-slate-400">{currentTimeline ? `Timeline: ${currentTimeline.title}` : app.steps.length ? "Timeline complete" : "No timeline"}</div>
                   </td>
-                  <td className={`${ui.td} min-w-[220px] max-w-[280px]`}>
-                    <InterviewCell app={app} step={step} disabled={busy} onChanged={patch => { patchRow(app.id, patch); router.refresh(); }} />
+                  <td className={ui.td}>
+                    <InterviewCell app={app} step={step} disabled={busy} onChanged={patch => { patchRow(app.id, patch); router.refresh(); }} onNotice={addNotice} />
                   </td>
-                  <td className={`${actionsCell} whitespace-nowrap text-right`}>
-                    <div className="flex justify-end gap-0.5">
+                  <td className={actionsCell}>
+                    <div className="ml-auto grid w-fit grid-cols-2 gap-0.5">
                       <button type="button" onClick={() => setActiveCommentApp(app)} className={ui.iconButton} title="Add comment to user profile" aria-label="Add comment to user profile"><MessageSquare className="h-4 w-4" /></button>
                       <button type="button" onClick={() => setActiveStepsApp(app)} className={ui.iconButton} title="Manage timeline steps" aria-label="Manage timeline steps"><Map className="h-4 w-4" /></button>
                       <button type="button" onClick={() => setActiveNotifyApp(app)} className={ui.iconButton} title="Message the applicant" aria-label="Message the applicant"><Send className="h-4 w-4" /></button>

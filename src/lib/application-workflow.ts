@@ -26,7 +26,8 @@ export type ApplicationChange = { updatedAt: Date; status: string; stage: string
  * buttons and the automatic "Interview done". Editors that work in steps send the step's status/stage pair
  * (changeApplicationStep); older callers may still send a status or a stage alone and get the stage/status derived.
  * Guards: optimistic concurrency on updatedAt, no leaving an active or completed enrollment, registration only after
- * acceptance and only with the explicit tuition/registration confirmation. Side effects in the same transaction:
+ * acceptance and only with the explicit tuition/registration confirmation, no typed interview date over a booking's
+ * (the booking sets it). Side effects in the same transaction:
  * the Enrollment row (accepted → upcoming, enrolled → ongoing, leaving acceptance deletes the upcoming row), the
  * applicant's standard timeline steps, interview bookings and links (src/lib/interview-rules.ts) and the audit entry.
  */
@@ -62,6 +63,8 @@ export async function changeApplication(id: string, input: unknown, actor: Appli
     if ((stage === "PAYMENT" || stage === "ENROLLED") && status !== "ACCEPTED") throw new Error("Accept the application before moving it to payment or enrollment.");
     if (patch.stage && ["REVIEW", "INTERVIEW", "INTERVIEWED"].includes(stage) && status !== "PENDING") throw new Error("Return the decision to pending review before reopening review or interview.");
     if (stage === "ENROLLED" && current.stage !== "ENROLLED" && !enrollmentConfirmed) throw new Error("Confirm tuition arrangements and registration before enrolling this student. The application fee is separate.");
+    // A booked interview sets the date itself (Korea time, with the hour); a date typed over it would hide the booking.
+    if (patch.interviewDate !== undefined && (await tx.interviewSlot.count({ where: { applicationId: id } }))) throw new Error("This application has a booked interview, which sets the interview date. Change or cancel the booking instead (Applications or Interviews).");
     becameEnrolled = stage === "ENROLLED" && current.stage !== "ENROLLED";
     becameRejected = stage === "REJECTED" && current.stage !== "REJECTED";
     const fromStep = stepOf(current.status, current.stage);
@@ -86,7 +89,7 @@ export async function changeApplication(id: string, input: unknown, actor: Appli
       const steps = await tx.applicationStep.findMany({ where: { applicationId: id }, select: { id: true, title: true, status: true, date: true } });
       for (const item of steps) {
         const key = timelineKey(item.title);
-        const target = key ? timelineStatus(toStep, key, item.status) : null;
+        const target = key ? timelineStatus(toStep, key, item.status, fromStep) : null;
         if (target) await tx.applicationStep.update({ where: { id: item.id }, data: { status: target, ...(target === "COMPLETED" && !item.date ? { date: now } : {}) } });
       }
     }

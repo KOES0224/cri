@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { CalendarClock } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { COMPANY } from "@/lib/company";
 import { getDictionary, getLocale } from "@/i18n";
 import { stepOf } from "@/lib/application-pipeline";
 import { applicantCanChange } from "@/lib/interview-slots";
-import { activeInvite, loadInterviewApplication, openSlotsFor, validInviteToken } from "@/lib/interviews";
+import { INTERVIEW_COOKIE, inviteRef, pickInviteToken, readInviteTokens } from "@/lib/interview-link";
+import { activeInvite, loadInterviewApplication, openSlotsFor } from "@/lib/interviews";
 import InterviewPicker from "./InterviewPicker";
 
 export const dynamic = "force-dynamic";
@@ -15,14 +17,16 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: t.metaTitle, robots: { index: false, follow: false } };
 }
 
-type StateKey = "invalid" | "replaced" | "interviewed" | "decided" | "inactive";
+type StateKey = "invalid" | "missing" | "replaced" | "interviewed" | "decided" | "inactive";
 
 /**
- * The applicant's scheduling page (no sign-in: the link is the key). Shows the open times, or the booked one with
- * "Add to calendar", "Change time" (until 6 hours before) and cancel. Rules: src/lib/interviews.ts.
+ * The applicant's scheduling page (no sign-in: the emailed link is the key). The link /interview/<token> stores the
+ * token in a cookie and lands here as /interview?v=<ref> (src/lib/interview-link.ts), so the address never holds the
+ * token. Shows the open times, or the booked one with "Add to calendar", "Change time" (until 6 hours before) and
+ * cancel. Rules: src/lib/interviews.ts.
  */
-export default async function InterviewPage({ params }: { params: Promise<{ token: string }> }) {
-  const { token } = await params;
+export default async function InterviewPage({ searchParams }: { searchParams: Promise<{ v?: string | string[]; link?: string | string[] }> }) {
+  const query = await searchParams;
   const locale = await getLocale();
   const t = getDictionary(locale).interview;
   const contact = <p className="mt-6 text-sm text-slate-600">{t.contact}: <a href={`mailto:${COMPANY.email}`} className="font-semibold text-blue-700 underline">{COMPANY.email}</a> · <a href={COMPANY.phoneHref} className="whitespace-nowrap">{locale === "ko" ? COMPANY.phoneDomestic : COMPANY.phone}</a></p>;
@@ -42,7 +46,11 @@ export default async function InterviewPage({ params }: { params: Promise<{ toke
     </section>,
   );
 
-  if (!validInviteToken(token)) return state("invalid");
+  if (query.link === "invalid") return state("invalid");
+  const ref = typeof query.v === "string" ? query.v : null;
+  const token = pickInviteToken(readInviteTokens((await cookies()).get(INTERVIEW_COOKIE)?.value), ref);
+  // Opened without the emailed link on this browser (a copied address, cleared cookies): ask for the link again.
+  if (!token) return state("missing");
   const invite = await prisma.interviewInvite.findUnique({ where: { token } });
   if (!invite) return state("invalid");
   const app = await loadInterviewApplication(invite.applicationId);
@@ -64,7 +72,7 @@ export default async function InterviewPage({ params }: { params: Promise<{ toke
 
   return shell(
     <InterviewPicker
-      token={token}
+      inviteRef={inviteRef(token)}
       locale={locale}
       firstName={firstName}
       programTitle={app.programTitle}
