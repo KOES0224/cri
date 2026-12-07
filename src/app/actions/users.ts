@@ -2,6 +2,7 @@
 
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
+import { cancelReleasedEvents, releaseInterviewsOf } from "@/lib/interviews";
 import { revalidatePath } from "next/cache";
 
 export async function getUsers() {
@@ -53,10 +54,16 @@ export async function deleteUser(userId: string) {
   const admin = await requireAdmin();
   if (admin.id === userId) return { success: false, error: "You cannot delete your own administrator account." };
   try {
-    await prisma.user.delete({
-      where: { id: userId },
+    // The account's applications go with it (cascade); their interview times are freed and calendar events deleted.
+    const released = await prisma.$transaction(async (tx) => {
+      const applications = await tx.application.findMany({ where: { userId }, select: { id: true } });
+      const events = await releaseInterviewsOf(tx, applications.map((app) => app.id));
+      await tx.user.delete({ where: { id: userId } });
+      return events;
     });
+    await cancelReleasedEvents(released);
     revalidatePath("/dashboard/users");
+    revalidatePath("/dashboard/interviews");
     return { success: true };
   } catch (error) {
     console.error("Failed to delete user:", error);

@@ -5,8 +5,9 @@ import { SITE_ORIGIN } from "@/lib/notify";
 import { splitEmails, validEmail } from "@/lib/contacts";
 import { stepFields, stepOf, stepWhere } from "@/lib/application-pipeline";
 import { AUTOMATIC_ACTOR, changeApplication } from "@/lib/application-workflow";
-import { BOOKING_LEAD_MS, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, reminderDue, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
+import { BOOKING_LEAD_MS, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, kstDateKey, reminderDue, validTimeZone, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
 import { RELEASED_SLOT } from "@/lib/interview-rules";
+import { validInviteToken } from "@/lib/interview-link";
 import { buildIcs } from "@/lib/ics";
 import { cancelInterviewEvent, createInterviewEvent, moveInterviewEvent } from "@/lib/google-calendar";
 import { notifyAdmissionsInterview, sendInterviewBookedMail, sendInterviewCancelledMail, sendInterviewInviteMail, sendInterviewReminderMail, type InterviewMailApp, type InterviewMailSlot } from "@/lib/interview-mail";
@@ -15,7 +16,8 @@ import { notifyAdmissionsInterview, sendInterviewBookedMail, sendInterviewCancel
  * In-house interview scheduling (a small Calendly):
  * 1. Admissions offers times at /dashboard/interviews (InterviewSlot rows, one applicant each).
  * 2. "Pass screening & send interview link" moves an application to Passed screening and emails a link
- *    /interview/<token> (InterviewInvite). Sending a new link switches the older ones off.
+ *    /interview/<token> (InterviewInvite). Sending a new link switches the older ones off. The link only sets a cookie
+ *    and redirects to /interview?v=<ref> (src/lib/interview-link.ts), so the token never sits in a page address.
  * 3. The applicant books a time there: at least 12 hours ahead, and may change or cancel it until 6 hours before.
  *    Booking claims the slot with one conditional update, so two people can never hold the same time, and an
  *    application holds at most one slot (unique applicationId). After the commit (best effort): a Google Calendar
@@ -34,9 +36,7 @@ export function newInviteToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-export function validInviteToken(token: unknown): token is string {
-  return typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token);
-}
+export { validInviteToken };
 
 export function interviewUrl(token: string): string {
   return `${SITE_ORIGIN}/interview/${token}`;
@@ -101,15 +101,15 @@ export async function activeInvite(applicationId: string) {
   return prisma.interviewInvite.findFirst({ where: { applicationId, revokedAt: null }, orderBy: { sentAt: "desc" } });
 }
 
-/** A new link for the application; older links stop working. `sentTo` is filled when the link is emailed. */
-export async function createInvite(applicationId: string, options: { createdBy?: string | null; sentTo?: string[] } = {}): Promise<{ token: string; url: string }> {
+/** A new link for the application; older links stop working. `sentTo` stays empty until an email with it went out. */
+export async function createInvite(applicationId: string, options: { createdBy?: string | null } = {}): Promise<{ token: string; url: string }> {
   const token = newInviteToken();
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     // One at a time per application, so two clicks never leave two live links.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`interview-invite:${applicationId}`}))`;
     await tx.interviewInvite.updateMany({ where: { applicationId, revokedAt: null }, data: { revokedAt: now } });
-    await tx.interviewInvite.create({ data: { token, applicationId, sentTo: options.sentTo?.length ? options.sentTo.join(", ") : null, sentAt: now, createdBy: options.createdBy ?? null } });
+    await tx.interviewInvite.create({ data: { token, applicationId, sentTo: null, sentAt: now, createdBy: options.createdBy ?? null } });
   });
   return { token, url: interviewUrl(token) };
 }
@@ -130,34 +130,49 @@ export async function ensureInvite(applicationId: string, createdBy: string | nu
 
 /**
  * Emails the scheduling link. With `reuse`, the current link is sent again (so earlier emails keep working); without
- * it, or when there is none, a new link replaces the old ones.
+ * it, or when there is none, a new link replaces the old ones. `sentTo` and `sentAt` are written only once the email
+ * went out, so the admin list never shows a link as emailed when the send failed ("Link made, not emailed").
  */
 export async function sendInvite(applicationId: string, options: { createdBy?: string | null; reuse?: boolean } = {}): Promise<{ token: string; url: string; recipients: string[]; sent: boolean; error?: string }> {
   const app = await requireScreened(applicationId);
   const recipients = applicantRecipients(app);
   if (!recipients.length) throw new Error("This application has no valid email address. Use Copy link and send it another way.");
   const current = options.reuse ? await activeInvite(applicationId) : null;
-  let token: string;
-  if (current) {
-    token = current.token;
-    await prisma.interviewInvite.update({ where: { token }, data: { sentAt: new Date(), sentTo: recipients.join(", ") } });
-  } else {
-    token = (await createInvite(applicationId, { createdBy: options.createdBy, sentTo: recipients })).token;
-  }
+  const token = current ? current.token : (await createInvite(applicationId, { createdBy: options.createdBy })).token;
   const mail = await sendInterviewInviteMail({ app: mailApp(app), url: interviewUrl(token), token });
+  if (mail.sent) await prisma.interviewInvite.updateMany({ where: { token }, data: { sentAt: new Date(), sentTo: recipients.join(", ") } });
   return { token, url: interviewUrl(token), recipients, sent: mail.sent, error: mail.error };
 }
 
 // ── slots ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Times this application may book: far enough ahead, its program's or any program's, not taken. */
+/** The times an application of this program may book: far enough ahead, its program's or any program's, not taken. */
+function openSlotWhere(programId: string, now: Date): Prisma.InterviewSlotWhereInput {
+  return { applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) }, OR: [{ programId: null }, { programId }] };
+}
+
 export async function openSlotsFor(app: { programId: string }, now = new Date()) {
-  return prisma.interviewSlot.findMany({
-    where: { applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) }, OR: [{ programId: null }, { programId: app.programId }] },
-    orderBy: { startsAt: "asc" },
-    take: 300,
-    select: { id: true, startsAt: true, endsAt: true },
+  return prisma.interviewSlot.findMany({ where: openSlotWhere(app.programId, now), orderBy: { startsAt: "asc" }, take: 300, select: { id: true, startsAt: true, endsAt: true } });
+}
+
+/** How many times an applicant of this program could book right now (the same filter as the applicant's page). */
+export async function openSlotCount(programId: string, now = new Date()): Promise<number> {
+  return prisma.interviewSlot.count({ where: openSlotWhere(programId, now) });
+}
+
+/** openSlotCount for several programs at once (admin list): program id → bookable times. */
+export async function openSlotCounts(programIds: string[], now = new Date()): Promise<Map<string, number>> {
+  const ids = Array.from(new Set(programIds));
+  const counts = new Map(ids.map((id) => [id, 0]));
+  if (!ids.length) return counts;
+  const rows = await prisma.interviewSlot.groupBy({
+    by: ["programId"],
+    where: { applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) }, OR: [{ programId: null }, { programId: { in: ids } }] },
+    _count: { _all: true },
   });
+  const any = rows.find((row) => row.programId === null)?._count._all ?? 0;
+  for (const id of ids) counts.set(id, any + (rows.find((row) => row.programId === id)?._count._all ?? 0));
+  return counts;
 }
 
 const PLAN_ERRORS: Record<SlotPlanError, string> = {
@@ -216,7 +231,7 @@ async function lockApplication(tx: Prisma.TransactionClient, id: string): Promis
   return rows[0] ?? null;
 }
 
-type SlotRow = { id: string; startsAt: Date; endsAt: Date; meetingUrl: string | null; meetLink: string | null; calendarEventId: string | null; bookedAt: Date | null };
+type SlotRow = { id: string; startsAt: Date; endsAt: Date; meetingUrl: string | null; meetLink: string | null; calendarEventId: string | null; bookedAt: Date | null; bookedTimeZone: string | null };
 
 function meetingLinkOf(slot: { meetingUrl: string | null; meetLink: string | null }): string | null {
   return slot.meetingUrl || slot.meetLink || null;
@@ -262,7 +277,7 @@ export async function bookSlot(token: string, slotId: string, options: { now?: D
       }
       const claimed = await tx.interviewSlot.updateMany({
         where: { id: slotId, applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) }, OR: [{ programId: null }, { programId: app.programId }] },
-        data: { applicationId: app.id, bookedAt: now, calendarEventId: null, meetLink: null, reminderSentAt: null },
+        data: { applicationId: app.id, bookedAt: now, bookedTimeZone: options.timeZone && validTimeZone(options.timeZone) ? options.timeZone : null, calendarEventId: null, meetLink: null, reminderSentAt: null },
       });
       if (claimed.count !== 1) throw new Refused("slotTaken");
       const slot = await tx.interviewSlot.findUniqueOrThrow({ where: { id: slotId } });
@@ -365,7 +380,7 @@ async function cancelBooking(applicationId: string, by: "applicant" | "admin", a
       const token = invite?.token ?? (await createInvite(applicationId, { createdBy: by === "admin" ? actorName : null })).token;
       const mail = mailApp(app);
       const mailSlot: InterviewMailSlot = { id: outcome.slot.id, startsAt: outcome.slot.startsAt, endsAt: outcome.slot.endsAt, bookedAt: outcome.slot.bookedAt, meetingLink: meetingLinkOf(outcome.slot) };
-      await sendInterviewCancelledMail({ app: mail, slot: mailSlot, url: interviewUrl(token), by });
+      await sendInterviewCancelledMail({ app: mail, slot: mailSlot, url: interviewUrl(token), by, timeZone: outcome.slot.bookedTimeZone });
       if (by === "applicant") await notifyAdmissionsInterview({ kind: "cancelled", by, app: mail, slot: mailSlot });
     }
   } catch (error) {
@@ -432,7 +447,7 @@ export async function sendDueReminders(now = new Date()): Promise<{ sent: number
     if (claimed.count !== 1) continue;
     const invite = await activeInvite(app.id);
     const url = invite ? interviewUrl(invite.token) : `${SITE_ORIGIN}/dashboard/applications`;
-    const result = await sendInterviewReminderMail({ app: mailApp(app), slot: { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, bookedAt: slot.bookedAt, meetingLink: meetingLinkOf(slot) }, url });
+    const result = await sendInterviewReminderMail({ app: mailApp(app), slot: { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, bookedAt: slot.bookedAt, meetingLink: meetingLinkOf(slot) }, url, timeZone: slot.bookedTimeZone });
     if (result.sent) { sent++; continue; }
     failed++;
     if (result.error !== "not configured" && result.error !== "no valid recipient") {
@@ -445,38 +460,61 @@ export async function sendDueReminders(now = new Date()): Promise<{ sent: number
 // ── read models for pages ───────────────────────────────────────────────────────────────────────────────────────
 
 export type InterviewInfo = {
-  /** `path` is the site-relative link (/interview/<token>) for in-app buttons; `url` the absolute one for emails. */
+  /**
+   * `path` is the in-app link for the applicant's dashboards (/interview/open/<application id>: signed in, no token in
+   * the page); `url` the absolute emailed link (/interview/<token>), for admins to copy. `emailed`: an email with this
+   * link went out (sentTo is written only after a successful send).
+   */
   invite: { token: string; url: string; path: string; sentAt: Date; emailed: boolean } | null;
   slot: { id: string; startsAt: Date; endsAt: Date; meetingLink: string | null } | null;
+  /** Application.interviewDate when no booking sets it: a date admissions typed by hand (the process before links). */
+  manualDate: Date | null;
 };
 
-/** Link and booking per application (admin list, applicant dashboards). */
+/** Link, booking and hand-set interview date per application (admin list and sheet, applicant dashboards). */
 export async function interviewInfoFor(applicationIds: string[]): Promise<Map<string, InterviewInfo>> {
   const map = new Map<string, InterviewInfo>();
   if (!applicationIds.length) return map;
-  const [invites, slots] = await Promise.all([
+  const [invites, slots, dated] = await Promise.all([
     prisma.interviewInvite.findMany({ where: { applicationId: { in: applicationIds }, revokedAt: null }, orderBy: { sentAt: "desc" } }),
     prisma.interviewSlot.findMany({ where: { applicationId: { in: applicationIds } } }),
+    prisma.application.findMany({ where: { id: { in: applicationIds }, interviewDate: { not: null } }, select: { id: true, interviewDate: true } }),
   ]);
-  for (const id of applicationIds) map.set(id, { invite: null, slot: null });
+  for (const id of applicationIds) map.set(id, { invite: null, slot: null, manualDate: null });
   for (const invite of invites) {
     const info = map.get(invite.applicationId);
-    if (info && !info.invite) info.invite = { token: invite.token, url: interviewUrl(invite.token), path: `/interview/${invite.token}`, sentAt: invite.sentAt, emailed: Boolean(invite.sentTo) };
+    if (info && !info.invite) info.invite = { token: invite.token, url: interviewUrl(invite.token), path: `/interview/open/${invite.applicationId}`, sentAt: invite.sentAt, emailed: Boolean(invite.sentTo) };
   }
   for (const slot of slots) {
     const info = slot.applicationId ? map.get(slot.applicationId) : undefined;
     if (info) info.slot = { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, meetingLink: meetingLinkOf(slot) };
   }
+  for (const app of dated) {
+    const info = map.get(app.id);
+    if (info && !info.slot) info.manualDate = app.interviewDate;
+  }
   return map;
 }
 
-/** What the applicant's dashboard shows for the interview step (null outside "Passed screening"). Serializable. */
-export type ApplicantInterviewView = { chooseUrl: string | null; booked: { startsAt: string; endsAt: string; meetingLink: string | null; changeUrl: string | null; ended: boolean } | null };
+/**
+ * What the applicant's dashboard shows for the interview step (null outside "Passed screening"). Serializable.
+ * `manual`: no link and no booking, but admissions set an interview date by hand (applications screened before the
+ * scheduling links); the dashboard shows that date instead of promising a link. `over`: its Korean day has passed.
+ */
+export type ApplicantInterviewView = { chooseUrl: string | null; booked: { startsAt: string; endsAt: string; meetingLink: string | null; changeUrl: string | null; ended: boolean } | null; manual: { date: string; over: boolean } | null };
 
 export function applicantInterviewView(step: ReturnType<typeof stepOf>, info: InterviewInfo | undefined, now = new Date()): ApplicantInterviewView | null {
   if (step !== "SCREENED") return null;
-  if (info?.slot) return { chooseUrl: null, booked: { startsAt: info.slot.startsAt.toISOString(), endsAt: info.slot.endsAt.toISOString(), meetingLink: info.slot.meetingLink, changeUrl: info.invite?.path ?? null, ended: info.slot.endsAt.getTime() <= now.getTime() } };
-  return { chooseUrl: info?.invite?.path ?? null, booked: null };
+  if (info?.slot) return { chooseUrl: null, booked: { startsAt: info.slot.startsAt.toISOString(), endsAt: info.slot.endsAt.toISOString(), meetingLink: info.slot.meetingLink, changeUrl: info.invite?.path ?? null, ended: info.slot.endsAt.getTime() <= now.getTime() }, manual: null };
+  const manual = !info?.invite && info?.manualDate ? { date: info.manualDate.toISOString(), over: kstDateKey(info.manualDate) < kstDateKey(now) } : null;
+  return { chooseUrl: info?.invite?.path ?? null, booked: null, manual };
+}
+
+/** The applicant's own dashboards may open an application's interview page: its account, its student, or their linked guardian. */
+export async function mayFollowApplication(userId: string, app: { userId: string; studentId: string | null }): Promise<boolean> {
+  if (app.userId === userId || app.studentId === userId) return true;
+  const people = [app.userId, app.studentId].filter((id): id is string => Boolean(id));
+  return (await prisma.user.count({ where: { id: { in: people }, parentId: userId } })) > 0;
 }
 
 export type BoardSlot = {
@@ -491,8 +529,48 @@ export type BoardSlot = {
   booking: { applicationId: string; userId: string; studentName: string; accountEmail: string; programTitle: string; step: ReturnType<typeof stepOf> } | null;
 };
 
+/**
+ * Before applications are deleted (the application itself, or with its account or program; the slot has no foreign key):
+ * their times are freed and their links switched off, inside the caller's transaction. Returns the Google events to
+ * delete after the commit: only those of interviews that have not started (earlier ones stay on the calendar as
+ * history). Released quietly, like any booking freed by admissions.
+ */
+export async function releaseInterviewsOf(tx: Prisma.TransactionClient, applicationIds: string[], now = new Date()): Promise<string[]> {
+  if (!applicationIds.length) return [];
+  const slots = await tx.interviewSlot.findMany({ where: { applicationId: { in: applicationIds } }, select: { id: true, startsAt: true, calendarEventId: true } });
+  if (slots.length) await tx.interviewSlot.updateMany({ where: { id: { in: slots.map((slot) => slot.id) } }, data: RELEASED_SLOT });
+  await tx.interviewInvite.updateMany({ where: { applicationId: { in: applicationIds }, revokedAt: null }, data: { revokedAt: now } });
+  return slots.filter((slot) => slot.calendarEventId && slot.startsAt.getTime() > now.getTime()).map((slot) => slot.calendarEventId!);
+}
+
+/** Deletes released bookings' Google events without notifying anyone (after the transaction committed). */
+export async function cancelReleasedEvents(eventIds: string[]): Promise<void> {
+  for (const eventId of eventIds) await cancelInterviewEvent(eventId, { notify: false });
+}
+
+/**
+ * Safety net for applications deleted some other way (a script, the database console): a booking whose application no
+ * longer exists is freed and its Google event deleted, once (each slot is released with a conditional update, so two
+ * runs never delete one event twice). Runs with the cron and when the interviews page opens.
+ */
+export async function releaseOrphanedBookings(now = new Date()): Promise<number> {
+  const booked = await prisma.interviewSlot.findMany({ where: { applicationId: { not: null }, endsAt: { gt: now } }, select: { id: true, applicationId: true, startsAt: true, calendarEventId: true } });
+  if (!booked.length) return 0;
+  const existing = new Set((await prisma.application.findMany({ where: { id: { in: booked.map((slot) => slot.applicationId!) } }, select: { id: true } })).map((app) => app.id));
+  let released = 0;
+  for (const slot of booked) {
+    if (existing.has(slot.applicationId!)) continue;
+    const freed = await prisma.interviewSlot.updateMany({ where: { id: slot.id, applicationId: slot.applicationId }, data: RELEASED_SLOT });
+    if (freed.count !== 1) continue;
+    released++;
+    if (slot.calendarEventId && slot.startsAt.getTime() > now.getTime()) await cancelInterviewEvent(slot.calendarEventId, { notify: false });
+  }
+  return released;
+}
+
 /** Admin interviews page: upcoming times (and today's earlier ones) plus booked interviews of the last two weeks. */
 export async function getInterviewBoard(now = new Date()): Promise<{ upcoming: BoardSlot[]; past: BoardSlot[] }> {
+  await releaseOrphanedBookings(now).catch((error) => console.error("[interviews] orphan cleanup failed:", error instanceof Error ? error.message : error));
   const [upcomingRows, pastRows] = await Promise.all([
     prisma.interviewSlot.findMany({ where: { endsAt: { gt: now } }, orderBy: { startsAt: "asc" }, take: 500 }),
     prisma.interviewSlot.findMany({ where: { endsAt: { lte: now, gt: new Date(now.getTime() - 14 * 86400_000) }, applicationId: { not: null } }, orderBy: { startsAt: "desc" }, take: 100 }),
@@ -506,12 +584,6 @@ export async function getInterviewBoard(now = new Date()): Promise<{ upcoming: B
   ]);
   const appById = new Map(apps.map((app) => [app.id, app]));
   const programById = new Map(programs.map((program) => [program.id, program.title]));
-  // A booking whose application was deleted with its account or program (no foreign key): free the time again.
-  const orphaned = upcomingRows.filter((row) => row.applicationId && !appById.has(row.applicationId));
-  if (orphaned.length) {
-    await prisma.interviewSlot.updateMany({ where: { id: { in: orphaned.map((row) => row.id) }, applicationId: { in: orphaned.map((row) => row.applicationId!) } }, data: RELEASED_SLOT });
-    for (const row of orphaned) Object.assign(row, RELEASED_SLOT);
-  }
   const toBoard = (row: (typeof rows)[number]): BoardSlot => {
     const app = row.applicationId ? appById.get(row.applicationId) : undefined;
     return {
@@ -521,6 +593,32 @@ export async function getInterviewBoard(now = new Date()): Promise<{ upcoming: B
     };
   };
   return { upcoming: upcomingRows.map(toBoard), past: pastRows.map(toBoard) };
+}
+
+/** Applications at Passed screening without a booked time: they wait for a time that suits them (or for times to open). */
+export async function waitingToBook(): Promise<number> {
+  const screened = await prisma.application.findMany({ where: stepWhere("SCREENED"), select: { id: true } });
+  if (!screened.length) return 0;
+  return screened.length - (await prisma.interviewSlot.count({ where: { applicationId: { in: screened.map((app) => app.id) } } }));
+}
+
+/**
+ * Applications at Passed screening that never had a scheduling link or a booking: screened before the links existed
+ * (stage INTERVIEW in the old sheet, interview arranged by hand) or moved there without a link. `dayOver`: the
+ * interview date set by hand is a Korean day that has passed, so the interview most likely took place.
+ * scripts/interview-stage-check.ts lists them and can move the `dayOver` ones to Interview done.
+ */
+export async function screenedWithoutLinks(now = new Date()) {
+  const apps = await prisma.application.findMany({ where: stepWhere("SCREENED"), orderBy: { createdAt: "asc" }, select: { id: true, updatedAt: true, createdAt: true, interviewDate: true, user: { select: { email: true } }, program: { select: { title: true } } } });
+  if (!apps.length) return [];
+  const ids = apps.map((app) => app.id);
+  const [invited, booked] = await Promise.all([
+    prisma.interviewInvite.findMany({ where: { applicationId: { in: ids } }, select: { applicationId: true } }),
+    prisma.interviewSlot.findMany({ where: { applicationId: { in: ids } }, select: { applicationId: true } }),
+  ]);
+  const handled = new Set([...invited.map((invite) => invite.applicationId), ...booked.map((slot) => slot.applicationId!)]);
+  const today = kstDateKey(now);
+  return apps.filter((app) => !handled.has(app.id)).map((app) => ({ ...app, dayOver: Boolean(app.interviewDate && kstDateKey(app.interviewDate) < today) }));
 }
 
 /** Booked interviews starting in the next `days` days (admin overview). */

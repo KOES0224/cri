@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin";
+import { interviewInfoFor, openSlotCounts } from "@/lib/interviews";
 
 /**
  * One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. The sheet shows
@@ -20,6 +21,13 @@ export type SheetRow = {
   user: { id: string; name: string | null; email: string; studentCode: string | null };
   program: { id: string; title: string; category: string };
   form: Record<string, unknown>;
+  /**
+   * The interview behind the row: the booked time (it sets interviewDate, which the sheet then shows read-only), and the
+   * scheduling link: "emailed" (with the last send), "made" (copied, or the email failed) or null.
+   */
+  interview: { slot: { startsAt: string; endsAt: string } | null; link: "emailed" | "made" | null; linkSentAt: string | null };
+  /** Times an applicant of this program could book now (for the "email the link" question). */
+  openTimes: number;
 };
 
 /**
@@ -41,6 +49,10 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
     }),
     prisma.program.findMany({ where: { isPublished: true }, orderBy: { title: "asc" }, select: { title: true } }),
   ]);
+  const [interviews, openTimes] = await Promise.all([
+    interviewInfoFor(applications.map((a) => a.id)),
+    openSlotCounts(applications.map((a) => a.program.id)),
+  ]);
   const rows: SheetRow[] = applications.map((a) => {
     let form: Record<string, unknown> = {};
     try { const parsed = JSON.parse(a.content || "{}"); if (parsed && typeof parsed === "object") form = parsed; } catch {}
@@ -58,6 +70,15 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
       user: a.user,
       program: a.program,
       form,
+      interview: (() => {
+        const info = interviews.get(a.id);
+        return {
+          slot: info?.slot ? { startsAt: info.slot.startsAt.toISOString(), endsAt: info.slot.endsAt.toISOString() } : null,
+          link: info?.invite ? (info.invite.emailed ? "emailed" as const : "made" as const) : null,
+          linkSentAt: info?.invite?.emailed ? info.invite.sentAt.toISOString() : null,
+        };
+      })(),
+      openTimes: openTimes.get(a.program.id) ?? 0,
     };
   });
   const titles = new Set(programs.map((p) => p.title));

@@ -121,8 +121,11 @@ export const APPLICANT_STEP_TEXT: Record<PipelineStep, { badge: string; tone: "o
 /* ------------------------------------------------------------------------------------------------------------------
  * Applicant timeline (ApplicationStep rows). Applications are created with four standard steps; the workflow keeps
  * them in line with the pipeline step so the applicant's tracker never contradicts the status. Only these titles are
- * touched, a step an administrator marked WAIVED is left alone, and "Admissions Review" is never reopened by the sync:
- * staff mark it in progress when they open the file (the refund policy turns on then).
+ * touched, and a step marked WAIVED is left alone, with one exception: a decline marks an interview that never took
+ * place WAIVED itself, so when the application leaves "Not accepted" (reopened, for example after a mistaken decline)
+ * that mark is lifted and the interview step follows the pipeline again. "Admissions Review" is never started by the
+ * sync (staff mark it in progress when they open the file: the refund policy turns on then); going back to Applied
+ * after the review was completed sets it to in progress again, matching "Under review".
  * ------------------------------------------------------------------------------------------------------------------ */
 
 export type TimelineKey = "review" | "interview" | "decision";
@@ -136,12 +139,16 @@ export function timelineKey(title: string): TimelineKey | null {
   return null;
 }
 
-/** The status a standard timeline step should have at this pipeline step, or null to leave it as it is. */
-export function timelineStatus(step: PipelineStep, key: TimelineKey, current: string): TimelineStatus | null {
-  if (current === "WAIVED") return null;
+/**
+ * The status a standard timeline step should have when the application moves to `step`, or null to leave it as it is.
+ * `from` is the step the application leaves (it tells a decline's own WAIVED mark from one set by an administrator).
+ */
+export function timelineStatus(step: PipelineStep, key: TimelineKey, current: string, from?: PipelineStep): TimelineStatus | null {
+  const lifted = current === "WAIVED" && key === "interview" && from === "NOT_ACCEPTED" && step !== "NOT_ACCEPTED";
+  if (current === "WAIVED" && !lifted) return null;
   const target = ((): TimelineStatus | null => {
     switch (step) {
-      case "APPLIED": return key === "review" ? null : "UPCOMING";
+      case "APPLIED": return key === "review" ? (current === "COMPLETED" ? "IN_PROGRESS" : null) : "UPCOMING";
       case "SCREENED": return key === "review" ? "COMPLETED" : key === "interview" ? "IN_PROGRESS" : "UPCOMING";
       case "INTERVIEWED": return key === "decision" ? "IN_PROGRESS" : "COMPLETED";
       case "OFFERED":

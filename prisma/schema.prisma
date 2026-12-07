@@ -616,6 +616,7 @@ model InterviewSlot {
   note            String? // admin-only
   applicationId   String?   @unique // booked by; Postgres allows many NULLs, so one slot per application
   bookedAt        DateTime?
+  bookedTimeZone  String? // the applicant's browser zone at booking, for the "your time" line of later emails
   calendarEventId String?
   meetLink        String? // link created by Google Calendar at booking
   reminderSentAt  DateTime?
@@ -625,7 +626,7 @@ model InterviewSlot {
   @@index([startsAt])
 }
 
-/// Scheduling link sent to an applicant: /interview/<token>. Newest active invite per application wins.
+/// Scheduling link sent to an applicant: /interview/<token> (sets a cookie, then /interview?v=<ref>). Newest active invite per application wins. sentTo/sentAt: the last email that went out (null sentTo: never emailed).
 model InterviewInvite {
   token         String    @id // 32 random bytes, base64url
   applicationId String

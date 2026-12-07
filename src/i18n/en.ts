@@ -829,7 +829,7 @@ export const en = {
     flexibleStart: "Flexible start · typically 2–4 months",
     admission: { open: "Accepting Applications", ended: "Program Completed", closed: "Applications Closed" },
   },
-  /** Interview scheduling page /interview/<token> (src/app/interview/[token]): the applicant picks, changes or cancels a time. */
+  /** Interview scheduling page /interview (src/app/interview; the emailed /interview/<token> sets a cookie and redirects there): the applicant picks, changes or cancels a time. */
   interview: {
     metaTitle: "Choose your interview time | CRI",
     eyebrow: "CRI admissions interview",
@@ -863,6 +863,7 @@ export const en = {
     contact: "Questions? Contact admissions",
     states: {
       invalid: { title: "This link is not valid", body: "Please check that you opened the whole link from our email, or contact admissions." },
+      missing: { title: "Please open the link from our email", body: "This page opens from the interview link in the email from CRI admissions. Open that link again on this phone or computer." },
       replaced: { title: "This link has been replaced", body: "We sent you a newer link. Please use the link in the most recent email from CRI admissions." },
       interviewed: { title: "Your interview is complete", body: "Thank you for your time. We will let you know the result." },
       decided: { title: "Admissions has reached a decision", body: "Please check your email or your CRI dashboard." },

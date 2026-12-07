@@ -858,6 +858,7 @@ export const ko: Dictionary = {
     contact: "입학팀 문의",
     states: {
       invalid: { title: "올바르지 않은 링크입니다", body: "메일에 있는 링크를 끝까지 여셨는지 확인하시거나 입학팀에 문의해 주세요." },
+      missing: { title: "메일의 링크로 열어 주세요", body: "이 페이지는 CRI 입학팀 메일에 있는 인터뷰 링크로 열립니다. 지금 쓰시는 휴대폰이나 컴퓨터에서 그 링크를 다시 눌러 주세요." },
       replaced: { title: "새 링크로 바뀌었습니다", body: "더 최근에 보내 드린 메일의 링크를 이용해 주세요." },
       interviewed: { title: "인터뷰를 마쳤습니다", body: "시간 내 주셔서 감사합니다. 결과는 따로 알려 드리겠습니다." },
       decided: { title: "입학 심사 결과가 나왔습니다", body: "이메일이나 CRI 대시보드에서 확인해 주세요." },

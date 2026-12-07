@@ -61,7 +61,8 @@ export default function StudentDashboard({
       {toSchedule.map(app => (
         <div key={app.id} className="mb-6 flex flex-col gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="flex items-start gap-3 text-sm text-blue-950"><CalendarClock className="mt-0.5 h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" /><span><strong className="font-semibold">{app.title}</strong>: your application passed the first review. Choose a time for a short online interview.</span></p>
-          <Link href={app.interview!.chooseUrl!} className="inline-flex shrink-0 items-center justify-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800">Choose your interview time</Link>
+          {/* A plain anchor: the address is a redirecting route (/interview/open/<id>), not a page to navigate to client-side. */}
+          <a href={app.interview!.chooseUrl!} className="inline-flex shrink-0 items-center justify-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800">Choose your interview time</a>
         </div>
       ))}
 

@@ -3,9 +3,7 @@
 import { requireAdmin } from "@/lib/admin";
 import { changeApplication, changeApplicationStep } from "@/lib/application-workflow";
 import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
-import { cancelBookingByAdmin, ensureInvite, sendInvite } from "@/lib/interviews";
-import { RELEASED_SLOT } from "@/lib/interview-rules";
-import { cancelInterviewEvent } from "@/lib/google-calendar";
+import { cancelBookingByAdmin, cancelReleasedEvents, ensureInvite, openSlotCount, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -89,18 +87,29 @@ export async function setApplicationStep(applicationId: string, step: string, ex
   }
 }
 
+/** Refusal when no interview time is open for the program: the caller asks the admin, then retries with `allowWithoutTimes`. */
+async function noOpenTimes(programId: string, programTitle: string, allowWithoutTimes: boolean) {
+  if (allowWithoutTimes || (await openSlotCount(programId)) > 0) return null;
+  return { success: false as const, code: "noOpenTimes" as const, error: `There are no open interview times for ${programTitle}. Add times under Interviews first, or confirm to send the link anyway.` };
+}
+
 /**
  * "Pass screening & send interview link": an application at Applied moves to Passed screening and the applicant is
  * emailed the scheduling link (account, student and parent emails). Already at Passed screening: the link is sent.
+ * When the applicant could not book anything yet (no open time for the program, with the same filter as their page),
+ * nothing changes unless `allowWithoutTimes` says the admin confirmed it.
  */
-export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt?: Date | string) {
+export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt?: Date | string, options: { allowWithoutTimes?: boolean } = {}) {
   let actor: { id: string; name: string };
   try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
-  const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true, updatedAt: true } });
+  const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true, updatedAt: true, programId: true, program: { select: { title: true } } } });
   if (!current) return { success: false as const, error: "Application not found." };
   let updatedAt = current.updatedAt;
   let status = current.status, stage = current.stage;
   const step = stepOf(current.status, current.stage);
+  if (step !== "APPLIED" && step !== "SCREENED") return { success: false as const, error: "Only applications at Applied or Passed screening get an interview link." };
+  const refused = await noOpenTimes(current.programId, current.program.title, Boolean(options.allowWithoutTimes));
+  if (refused) return refused;
   if (step === "APPLIED") {
     try {
       const updated = await changeApplicationStep(applicationId, "SCREENED", actor, expectedUpdatedAt);
@@ -108,23 +117,26 @@ export async function passScreeningAndSendInvite(applicationId: string, expected
     } catch (error) {
       return { success: false as const, error: message(error, "Unable to change the step.") };
     }
-  } else if (step !== "SCREENED") {
-    return { success: false as const, error: "Only applications at Applied or Passed screening get an interview link." };
   }
   refreshApplicationViews();
+  const moved = step === "APPLIED";
   const base = { success: true as const, status, stage, step: "SCREENED" as const, updatedAt: updatedAt.toISOString() };
   try {
     const invite = await sendInvite(applicationId, { createdBy: actor.id, reuse: true });
-    return { ...base, url: invite.url, emailed: invite.sent, recipients: invite.recipients, warning: invite.sent ? null : `Moved to Passed screening, but the email was not sent (${invite.error || "unknown reason"}). Use Copy link.` };
+    return { ...base, url: invite.url, emailed: invite.sent, recipients: invite.recipients, warning: invite.sent ? null : `${moved ? "Moved to Passed screening, but the" : "The"} email was not sent (${invite.error || "unknown reason"}). The Interview column shows "Link made, not emailed" until a send works; use Copy link or Resend link.` };
   } catch (error) {
-    return { ...base, url: null, emailed: false, recipients: [] as string[], warning: `Moved to Passed screening. ${message(error, "The link could not be sent.")}` };
+    return { ...base, url: null, emailed: false, recipients: [] as string[], warning: `${moved ? "Moved to Passed screening. " : ""}${message(error, "The link could not be sent.")}` };
   }
 }
 
 /** Sends (or re-sends) the scheduling link of an application at Passed screening. The current link is reused. */
-export async function sendInterviewLink(applicationId: string) {
+export async function sendInterviewLink(applicationId: string, options: { allowWithoutTimes?: boolean } = {}) {
   try {
     const actor = await adminActor();
+    const app = await prisma.application.findUnique({ where: { id: applicationId }, select: { programId: true, program: { select: { title: true } } } });
+    if (!app) return { success: false as const, error: "Application not found.", url: null };
+    const refused = await noOpenTimes(app.programId, app.program.title, Boolean(options.allowWithoutTimes));
+    if (refused) return { ...refused, url: null };
     const invite = await sendInvite(applicationId, { createdBy: actor.id, reuse: true });
     refreshApplicationViews();
     if (!invite.sent) return { success: false as const, error: `The email was not sent (${invite.error || "unknown reason"}). Use Copy link instead.`, url: invite.url };
@@ -333,13 +345,11 @@ export async function deleteApplication(applicationId: string) {
   try {
     // Interview rows carry the application id without a foreign key: free its time and switch its links off.
     const released = await prisma.$transaction(async tx => {
-      const slot = await tx.interviewSlot.findUnique({ where: { applicationId } });
-      if (slot) await tx.interviewSlot.update({ where: { id: slot.id }, data: RELEASED_SLOT });
-      await tx.interviewInvite.updateMany({ where: { applicationId, revokedAt: null }, data: { revokedAt: new Date() } });
+      const events = await releaseInterviewsOf(tx, [applicationId]);
       await tx.application.delete({ where: { id: applicationId } });
-      return slot && slot.startsAt.getTime() > Date.now() ? slot.calendarEventId : null;
+      return events;
     });
-    if (released) await cancelInterviewEvent(released, { notify: false });
+    await cancelReleasedEvents(released);
 
     revalidatePath("/dashboard/applications-admin");
     revalidatePath("/admin/applications-sheet");

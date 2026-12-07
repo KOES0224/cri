@@ -1,14 +1,20 @@
+import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { stepOf } from "@/lib/application-pipeline";
-import { interviewIcs, interviewUrl, loadInterviewApplication, validInviteToken } from "@/lib/interviews";
+import { INTERVIEW_COOKIE, pickInviteToken, readInviteTokens } from "@/lib/interview-link";
+import { interviewIcs, interviewUrl, loadInterviewApplication } from "@/lib/interviews";
 
 export const dynamic = "force-dynamic";
 
-/** "Add to calendar" on /interview/<token>: the booked interview as an .ics file (same UID as the email attachment). */
-export async function GET(_request: Request, { params }: { params: Promise<{ token: string }> }) {
-  const { token } = await params;
+/**
+ * "Add to calendar" on /interview: the booked interview as an .ics file (same UID as the email attachment). The link is
+ * /interview/calendar?v=<ref>; the token comes from the cookie the emailed link set (src/lib/interview-link.ts).
+ */
+export async function GET(request: Request) {
   const notFound = () => new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
-  if (!validInviteToken(token)) return notFound();
+  const ref = new URL(request.url).searchParams.get("v");
+  const token = pickInviteToken(readInviteTokens((await cookies()).get(INTERVIEW_COOKIE)?.value), ref);
+  if (!token) return notFound();
   const invite = await prisma.interviewInvite.findUnique({ where: { token } });
   if (!invite || invite.revokedAt) return notFound();
   const [app, slot] = await Promise.all([

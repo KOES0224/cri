@@ -84,7 +84,7 @@ test('applicant wording never shows the admissions labels', () => {
   assert.equal(APPLICANT_STEP_TEXT.INTERVIEWED.detail, 'Interview completed — we will let you know the result.');
 });
 
-test('the applicant timeline follows the step, leaving waived steps and the review step at Applied alone', () => {
+test('the applicant timeline follows the step and leaves steps an administrator waived alone', () => {
   assert.equal(timelineKey('Admissions Review'), 'review');
   assert.equal(timelineKey(' admissions interview '), 'interview');
   assert.equal(timelineKey('Final Decision'), 'decision');
@@ -103,9 +103,43 @@ test('the applicant timeline follows the step, leaving waived steps and the revi
   assert.equal(timelineStatus('NOT_ACCEPTED', 'interview', 'UPCOMING'), 'WAIVED');
   assert.equal(timelineStatus('NOT_ACCEPTED', 'interview', 'COMPLETED'), null);
   assert.equal(timelineStatus('NOT_ACCEPTED', 'decision', 'IN_PROGRESS'), 'COMPLETED');
-  // Back to Applied: interview and decision reopen, the review step is left to staff.
-  assert.equal(timelineStatus('APPLIED', 'review', 'COMPLETED'), null);
+  // Back to Applied: interview and decision reopen; a completed review is in progress again ("Under review"), and a
+  // review staff have not started is left to them.
+  assert.equal(timelineStatus('APPLIED', 'review', 'COMPLETED'), 'IN_PROGRESS');
+  assert.equal(timelineStatus('APPLIED', 'review', 'UPCOMING'), null);
+  assert.equal(timelineStatus('APPLIED', 'review', 'IN_PROGRESS'), null);
   assert.equal(timelineStatus('APPLIED', 'interview', 'IN_PROGRESS'), 'UPCOMING');
   // A step an administrator waived is never touched.
   assert.equal(timelineStatus('OFFERED', 'interview', 'WAIVED'), null);
+  assert.equal(timelineStatus('SCREENED', 'interview', 'WAIVED', 'APPLIED'), null);
+  assert.equal(timelineStatus('APPLIED', 'review', 'WAIVED', 'NOT_ACCEPTED'), null);
+  // ...except the decline's own mark on the interview: leaving Not accepted lifts it, so it follows the step again.
+  assert.equal(timelineStatus('APPLIED', 'interview', 'WAIVED', 'NOT_ACCEPTED'), 'UPCOMING');
+  assert.equal(timelineStatus('SCREENED', 'interview', 'WAIVED', 'NOT_ACCEPTED'), 'IN_PROGRESS');
+  assert.equal(timelineStatus('INTERVIEWED', 'interview', 'WAIVED', 'NOT_ACCEPTED'), 'COMPLETED');
+  assert.equal(timelineStatus('OFFERED', 'interview', 'WAIVED', 'NOT_ACCEPTED'), 'COMPLETED');
+});
+
+test('decline by mistake, then reopen: the tracker ends up as if the decline never happened', () => {
+  // Replays the workflow's sync over the four standard steps (src/lib/application-workflow.ts).
+  let steps: Record<'review' | 'interview' | 'decision', string> = { review: 'IN_PROGRESS', interview: 'UPCOMING', decision: 'UPCOMING' };
+  let at: PipelineStep = 'APPLIED';
+  const move = (to: PipelineStep) => {
+    const next = { ...steps };
+    for (const key of ['review', 'interview', 'decision'] as const) next[key] = timelineStatus(to, key, steps[key], at) ?? steps[key];
+    steps = next; at = to;
+  };
+  move('NOT_ACCEPTED');
+  assert.deepEqual(steps, { review: 'COMPLETED', interview: 'WAIVED', decision: 'COMPLETED' });
+  move('APPLIED');
+  assert.deepEqual(steps, { review: 'IN_PROGRESS', interview: 'UPCOMING', decision: 'UPCOMING' }, 'matches "Under review"');
+  move('SCREENED');
+  assert.deepEqual(steps, { review: 'COMPLETED', interview: 'IN_PROGRESS', decision: 'UPCOMING' });
+  move('INTERVIEWED');
+  assert.deepEqual(steps, { review: 'COMPLETED', interview: 'COMPLETED', decision: 'IN_PROGRESS' });
+  // Declined straight from Passed screening and reopened there: the interview is in progress again, not waived.
+  steps = { review: 'COMPLETED', interview: 'IN_PROGRESS', decision: 'UPCOMING' }; at = 'SCREENED';
+  move('NOT_ACCEPTED');
+  move('SCREENED');
+  assert.deepEqual(steps, { review: 'COMPLETED', interview: 'IN_PROGRESS', decision: 'UPCOMING' });
 });
