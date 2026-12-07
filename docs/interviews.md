@@ -53,6 +53,8 @@ Vercel build, PR previews included, runs `prisma db push` on the production data
 1. The first build of this branch (its PR preview, minutes after the push) creates all four tables in production.
 2. While all four are empty, a build of any branch cut before this change (open PRs, Codex branches) drops them
    silently. Once any one of them holds a row, such a build fails instead and nothing is dropped.
-3. So put one real row in **before merging**: for example, right after the preview build, add a real interview time at
-   `/dashboard/interviews` on the preview URL (it writes to the production database). Then merge, and merge `main` into
-   other open branches before their next build.
+3. So put one real row in as early as possible: right after the preview build, add a real interview time at
+   `/dashboard/interviews` on the preview URL if you can sign in there (it writes to the production database); otherwise
+   merge and add one at once on criglobal.org, before any other branch is pushed. Then merge `main` into other open
+   branches before their next build. If the tables are dropped anyway, the next build of `main` creates them again
+   (empty); dashboards keep working without interview details meanwhile.
