@@ -78,7 +78,7 @@ export default function MessagesClient({ contacts, currentUserId }: { contacts: 
 
   if (contacts.length === 0) {
     return (
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col min-h-[600px] items-center justify-center p-8 text-center">
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col min-h-[24rem] items-center justify-center p-8 text-center">
         <div className="bg-blue-50 w-20 h-20 rounded-full flex items-center justify-center mb-6">
           <Lock className="w-10 h-10 text-blue-600" />
         </div>
@@ -91,7 +91,7 @@ export default function MessagesClient({ contacts, currentUserId }: { contacts: 
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col md:flex-row h-[700px] overflow-hidden">
+    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col md:flex-row h-[min(44rem,calc(100dvh-12rem))] min-h-[30rem] overflow-hidden">
       
       {/* Contact List Menu */}
       <div className="w-full md:w-1/3 border-r border-gray-100 flex flex-col overflow-hidden">

@@ -40,7 +40,7 @@ export default function GuardianLinkPanel({ user, guardian, children }: { user: 
             <p className="text-gray-500">No parent or agency is linked to this student.</p>
           )}
           <form onSubmit={(event) => { event.preventDefault(); void run(() => adminSetGuardian(user.id, value), "Guardian linked."); }} className="flex gap-2">
-            <input type="email" required value={value} onChange={(event) => setValue(event.target.value)} placeholder="guardian@example.com" className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100" />
+            <input type="email" required value={value} onChange={(event) => setValue(event.target.value)} placeholder="guardian@example.com" className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100" />
             <button type="submit" disabled={busy} className="inline-flex items-center rounded-lg bg-purple-600 px-3 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-60">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Link2 className="h-3.5 w-3.5 mr-1" /> {guardian ? "Change" : "Link"}</>}</button>
           </form>
           <p className="text-xs text-gray-400">The guardian must already have a parent / agency account with this email.</p>
@@ -69,7 +69,7 @@ export default function GuardianLinkPanel({ user, guardian, children }: { user: 
             </ul>
           )}
           <form onSubmit={(event) => { event.preventDefault(); void run(() => adminAddChild(user.id, value), "Student linked."); }} className="flex gap-2">
-            <input required value={value} onChange={(event) => setValue(event.target.value)} placeholder="Student code or email" className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100" />
+            <input required value={value} onChange={(event) => setValue(event.target.value)} placeholder="Student code or email" className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100" />
             <button type="submit" disabled={busy} className="inline-flex items-center rounded-lg bg-purple-600 px-3 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-60">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Link2 className="h-3.5 w-3.5 mr-1" /> Add</>}</button>
           </form>
           {message && <p role="status" className={message.ok ? "text-emerald-700" : "text-red-700"}>{message.text}</p>}

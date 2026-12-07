@@ -136,7 +136,7 @@ export default function AdminMessagesClient({ contacts, currentUserId, programs 
   const isGroupMode = activeContactIds.length > 1;
 
   return (
-    <div className="bg-white rounded-[2.5rem] shadow-sm border border-gray-100 flex flex-col md:flex-row h-[750px] overflow-hidden">
+    <div className="bg-white rounded-2xl border border-slate-200 flex flex-col md:flex-row h-[min(46rem,calc(100dvh-12rem))] min-h-[30rem] overflow-hidden">
       
       {/* Contact List Menu */}
       <div className="w-full md:w-1/3 border-r border-gray-100 flex flex-col overflow-hidden bg-white">
