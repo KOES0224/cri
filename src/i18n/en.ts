@@ -938,7 +938,11 @@ export const en = {
     timesInKorea: "All times are Korea time (KST).",
     yourTime: (zone: string) => `Your time (${zone})`,
     localNote: (zone: string) => `Your own time (${zone}) is shown under each time.`,
-    noSlots: "No interview times are open right now. Admissions will add more soon, so please check this page again later or reply to our email.",
+    /** None of the times admissions offered with this link can be booked any more (and nothing is booked). */
+    noTimesTitle: "New interview times are on their way",
+    noTimesBody: "The interview times we offered you can no longer be booked. Admissions will email you new times to choose from soon, so there is nothing you need to do right now.",
+    /** "Change time" when no other offered time is open. */
+    noOtherTimes: "None of the other times we offered you is open right now. Keep your current time, or contact admissions if you need a different one.",
     pick: "Pick a time",
     confirm: "Confirm this time",
     confirming: "Booking…",
@@ -971,6 +975,7 @@ export const en = {
       invalidLink: "This link is not valid. Please open the link from our email again.",
       linkInactive: "This link is no longer active. Please reload the page.",
       notScreened: "This application is no longer waiting for an interview. Please reload the page.",
+      notOffered: "The times offered to you have just changed. Please check the updated times.",
       slotTaken: "That time is no longer available (someone may have just booked it). Please pick another one.",
       tooLateToChange: "The interview starts within 6 hours, so it can no longer be changed here. Please contact admissions.",
       noBooking: "There is no booking to cancel. Please reload the page.",

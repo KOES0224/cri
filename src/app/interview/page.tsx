@@ -22,8 +22,9 @@ type StateKey = "invalid" | "missing" | "replaced" | "interviewed" | "decided" |
 /**
  * The applicant's scheduling page (no sign-in: the emailed link is the key). The link /interview/<token> stores the
  * token in a cookie and lands here as /interview?v=<ref> (src/lib/interview-link.ts), so the address never holds the
- * token. Shows the open times, or the booked one with "Add to calendar", "Change time" (until 6 hours before) and
- * cancel. Rules: src/lib/interviews.ts.
+ * token. Shows the times admissions offered with this link that are still open, or the booked one with "Add to
+ * calendar", "Change time" (to another offered time, until 6 hours before) and cancel. When none of the offered times
+ * is open any more, it says admissions will send new ones. Rules: src/lib/interviews.ts.
  */
 export default async function InterviewPage({ searchParams }: { searchParams: Promise<{ v?: string | string[]; link?: string | string[] }> }) {
   const query = await searchParams;
@@ -64,7 +65,7 @@ export default async function InterviewPage({ searchParams }: { searchParams: Pr
   const now = new Date();
   const [held, open] = await Promise.all([
     prisma.interviewSlot.findUnique({ where: { applicationId: app.id } }),
-    openSlotsFor(app, now),
+    openSlotsFor(app, invite.slotIds, now),
   ]);
   // The cron moves the step a few minutes after the end; until then the page already says it is over.
   if (held && held.endsAt.getTime() <= now.getTime()) return state("interviewed");

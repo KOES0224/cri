@@ -9,6 +9,8 @@ export const SLOT_LENGTHS = [15, 20, 30, 45, 60] as const;
 export const SLOT_GAPS = [0, 5, 10, 15] as const;
 /** At most this many times are created from one form submission. */
 export const MAX_SLOTS_PER_BATCH = 48;
+/** At most this many times are offered with one scheduling link. */
+export const MAX_OFFERED_TIMES = 50;
 
 /** Applicants book at least this far ahead, so admissions can prepare. */
 export const BOOKING_LEAD_MS = 12 * 3600_000;
@@ -143,9 +145,14 @@ export function formatSlotKo(start: Date, end: Date): string {
   return `${kstParts(start).year}년 ${formatKstDayKo(start)} ${formatKstRangeKo(start, end)}`;
 }
 
+/** "Wed 16 Dec 2026, 10:00–10:30" (Korea time, for lists under a "Korea time" heading) */
+export function formatSlotPlainEn(start: Date, end: Date): string {
+  return `${formatKstDayEn(start)} ${kstParts(start).year}, ${kstTime(start)}–${kstTime(end)}`;
+}
+
 /** "Wed 16 Dec 2026, 10:00–10:30 (Korea time)" */
 export function formatSlotEn(start: Date, end: Date): string {
-  return `${formatKstDayEn(start)} ${kstParts(start).year}, ${kstTime(start)}–${kstTime(end)} (Korea time)`;
+  return `${formatSlotPlainEn(start, end)} (Korea time)`;
 }
 
 /** "12월 16일 (수) 오전 10:00" — short, for email subjects. */

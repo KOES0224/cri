@@ -47,16 +47,17 @@ export async function createInterviewSlots(_previous: SlotFormState, form: FormD
   return { ok: true, created: result.created };
 }
 
-/** Removes a time nobody has booked. */
+/** Removes a time nobody has booked (also from the links that offered it). */
 export async function deleteInterviewSlot(slotId: string): Promise<{ success: boolean; error?: string }> {
   try { await requireAdmin(); } catch { return { success: false, error: "Administrator access required." }; }
   const removed = await deleteOpenSlot(slotId);
   if (!removed) return { success: false, error: "This time is booked or already gone. Refresh the page." };
   refreshInterviewViews();
+  revalidatePath("/admin/applications-sheet");
   return { success: true };
 }
 
-/** Cancels the booking on a time; the applicant is emailed the link to choose another one. */
+/** Cancels the booking on a time (taken off that applicant's offered times); they are emailed to choose another one. */
 export async function cancelSlotBooking(slotId: string): Promise<{ success: boolean; error?: string }> {
   let name: string;
   try { await requireAdmin(); name = (await getServerSession(authOptions))?.user.name || "Administrator"; } catch { return { success: false, error: "Administrator access required." }; }

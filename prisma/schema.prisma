@@ -669,6 +669,7 @@ model InterviewSlot {
 }
 
 /// Scheduling link sent to an applicant: /interview/<token> (sets a cookie, then /interview?v=<ref>). Newest active invite per application wins. sentTo/sentAt: the last email that went out (null sentTo: never emailed).
+/// slotIds: the InterviewSlot ids admissions chose to offer with this link; the applicant sees and books only those that are still open.
 model InterviewInvite {
   token         String    @id // 32 random bytes, base64url
   applicationId String
@@ -676,6 +677,7 @@ model InterviewInvite {
   sentAt        DateTime  @default(now())
   revokedAt     DateTime?
   createdBy     String?
+  slotIds       String[]  @default([]) // offered times (InterviewSlot ids); replaced when admissions changes them, same token
 
   @@index([applicationId])
 }

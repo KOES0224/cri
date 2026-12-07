@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAX_SLOTS_PER_BATCH, applicantCanChange, bookable, buildSlots, findOverlap, formatInZone, formatKstDayEn, formatKstDayKo, formatKstRangeKo,
-  formatSlotEn, formatSlotKo, formatSlotShortKo, kstDateKey, kstTime, kstToUtc, overlaps, reminderDue, validTimeZone,
+  MAX_OFFERED_TIMES, MAX_SLOTS_PER_BATCH, applicantCanChange, bookable, buildSlots, findOverlap, formatInZone, formatKstDayEn, formatKstDayKo, formatKstRangeKo,
+  formatSlotEn, formatSlotKo, formatSlotPlainEn, formatSlotShortKo, kstDateKey, kstTime, kstToUtc, overlaps, reminderDue, validTimeZone,
 } from '../src/lib/interview-slots';
+import { INVITE_MAIL_MAX_TIMES, offeredSetHash } from '../src/lib/interview-mail';
 
 const H = 3600_000;
 const iso = (d: Date) => d.toISOString();
@@ -62,6 +63,7 @@ test('Korea-time formatting for pages and emails', () => {
   const start = new Date('2026-12-16T01:00:00Z'), end = new Date('2026-12-16T01:30:00Z');
   assert.equal(formatSlotKo(start, end), '2026년 12월 16일 (수) 오전 10:00–10:30');
   assert.equal(formatSlotEn(start, end), 'Wed 16 Dec 2026, 10:00–10:30 (Korea time)');
+  assert.equal(formatSlotPlainEn(start, end), 'Wed 16 Dec 2026, 10:00–10:30', 'for lists under a "Korea time" heading');
   assert.equal(formatSlotShortKo(start), '12월 16일 (수) 오전 10:00');
   assert.equal(formatKstDayKo(start), '12월 16일 (수)');
   assert.equal(formatKstDayEn(start), 'Wed 16 Dec');
@@ -100,4 +102,12 @@ test('booking rules: 12 hours ahead to book, 6 hours to change, one reminder a d
   assert.equal(reminderDue({ startsAt: at(1.5), bookedAt: at(-48), reminderSentAt: null }, now), false);
   assert.equal(reminderDue({ startsAt: at(20), bookedAt: at(-3), reminderSentAt: null }, now), false, 'booked less than a day ahead');
   assert.equal(reminderDue({ startsAt: at(20), bookedAt: null, reminderSentAt: null }, now), false);
+});
+
+test('offered times: at most 50 per link; the invitation lists 12 and keys its email on the set, not its order', () => {
+  assert.equal(MAX_OFFERED_TIMES, 50);
+  assert.equal(INVITE_MAIL_MAX_TIMES, 12);
+  assert.equal(offeredSetHash(['b1', 'a1', 'a1']), offeredSetHash(['a1', 'b1']), 'order and repeats do not matter');
+  assert.notEqual(offeredSetHash(['a1', 'b1']), offeredSetHash(['a1']), 'another set is another email');
+  assert.match(offeredSetHash(['a1']), /^[0-9a-f]{16}$/);
 });

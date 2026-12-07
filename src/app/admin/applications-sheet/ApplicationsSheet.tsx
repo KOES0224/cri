@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Check, ChevronDown, ChevronUp, Columns3, Download, ExternalLink, Loader2, Rows3, Search, Trash2, X } from "lucide-react";
 import { deleteApplication, passScreeningAndSendInvite, setApplicationStep, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
-import { noOpenTimesQuestion } from "@/app/dashboard/applications-admin/InterviewCell";
+import OfferTimesDialog, { type OfferAction, type OfferResult } from "@/app/dashboard/applications-admin/OfferTimesDialog";
 import { PIPELINE_STEPS, STEP_META, isPipelineStep, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
 import { applicationLabels } from "@/lib/application-validation";
 import type { SheetRow } from "@/lib/admin-sheet";
@@ -17,8 +17,9 @@ import { csvDocument } from "@/lib/csv";
  * - Clicking a read-only cell opens the whole record in a side panel with the clicked field in view.
  * - Pipeline fields (final course, step, dates, comments) are edited in place. The step is one select (Applied →
  *   Passed screening → Interview done → Passed interview → Enrolled / Not accepted) saved through the same workflow as
- *   the admin list (src/lib/application-pipeline.ts). Applied → Passed screening offers to email the interview link,
- *   like "Pass screening & send interview link" on the list; the Interview column shows the link and the booking.
+ *   the admin list (src/lib/application-pipeline.ts). Applied → Passed screening opens the same "Interview times"
+ *   dialog as "Pass screening & send interview link" on the list (tick the times to offer, then email or copy the
+ *   link; or move without a link); the Interview column shows the link, its open offered times and the booking.
  * - Dates are Korea-time days. A booked interview sets the interview date itself, so that cell is read-only then.
  * - Export CSV writes the filtered rows with every column, UTF-8 with BOM so Excel and Google Sheets read Korean.
  * Preferences (widths, hidden columns, row height) persist in localStorage.
@@ -46,12 +47,14 @@ const day = (v: string | null | undefined) => (v ? v.slice(0, 10) : "");
 /** The Korean calendar day of a stored date (a booked time is an instant; a typed date is UTC midnight, the same day). */
 const kstDay = (v: string | null | undefined) => (v ? formatKST(v, "yyyy-MM-dd") : "");
 const bookedTime = (r: SheetRow) => (r.interview.slot ? `${formatKST(r.interview.slot.startsAt, "yyyy-MM-dd HH:mm")} KST` : "");
+const NO_OFFERED_TIME = "no offered time open";
 const interviewText = (r: SheetRow) => {
   const slot = r.interview.slot;
   if (slot) return `${new Date(slot.startsAt).getTime() > Date.now() ? "Booked" : "Interview"} · ${bookedTime(r)}`;
   if (rowStep(r) !== "SCREENED") return "";
-  if (r.interview.link === "emailed") return `Link emailed ${r.interview.linkSentAt ? formatKST(r.interview.linkSentAt, "yyyy-MM-dd") : ""} · not booked`;
-  return r.interview.link === "made" ? "Link made, not emailed" : "No link sent";
+  const offered = r.interview.link ? (r.interview.offeredOpen > 0 ? ` · ${r.interview.offeredOpen} of ${r.interview.offered} offered times open` : ` · ${NO_OFFERED_TIME}`) : "";
+  if (r.interview.link === "emailed") return `Link emailed ${r.interview.linkSentAt ? formatKST(r.interview.linkSentAt, "yyyy-MM-dd") : ""} · not booked${offered}`;
+  return r.interview.link === "made" ? `Link made, not emailed${offered}` : "No link sent";
 };
 const fee = (r: SheetRow) => {
   const p = (r.form.payment && typeof r.form.payment === "object" ? r.form.payment : {}) as Record<string, unknown>;
@@ -155,6 +158,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   // Inline edits of the pipeline fields
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveNote, setSaveNote] = useState<{ text: string; ok: boolean } | null>(null);
+  const [offerRow, setOfferRow] = useState<SheetRow | null>(null);
   const save = useCallback(async (row: SheetRow, field: "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
     if (saving[row.id]) return;
     const payload = field === "interviewDate" || field === "paymentDeadline" ? { [field]: value ? new Date(value) : null } : { [field]: value };
@@ -177,46 +181,29 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
 
   /**
    * The step select: one status/stage pair through the shared workflow. Enrolled asks for the registration check; a
-   * move that frees a booked interview names it first; Applied → Passed screening offers to email the interview link.
+   * move that frees a booked interview names it first; Applied → Passed screening opens the "Interview times" dialog.
    */
   const saveStep = useCallback(async (row: SheetRow, value: string) => {
     if (saving[row.id] || !isPipelineStep(value) || value === rowStep(row)) return;
     const from = rowStep(row);
     const name = row.user.name || row.user.email;
+    // The dialog moves the row (with a link offering the ticked times, or without one); until then it stays at Applied.
+    if (from === "APPLIED" && value === "SCREENED") { setOfferRow(row); return; }
     const enrollment = value === "ENROLLED";
     if (enrollment && !window.confirm("Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.")) return;
     const slot = row.interview.slot;
     const upcoming = Boolean(slot && new Date(slot.startsAt).getTime() > Date.now());
     if (upcoming && value !== "SCREENED" && !window.confirm(`${name} has an interview booked for ${bookedTime(row)}. Moving to ${STEP_META[value].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
-    let emailLink = false;
-    if (from === "APPLIED" && value === "SCREENED") {
-      const times = row.openTimes > 0 ? `${row.openTimes} open interview time${row.openTimes === 1 ? "" : "s"} for ${row.program.title}.` : `No interview time is open for ${row.program.title} yet.`;
-      emailLink = window.confirm(`Email ${name} the interview scheduling link now?\n\n${times}\n\nOK: move to Passed screening and email the link. Cancel: decide whether to move without a link.`);
-      if (emailLink && row.openTimes === 0 && !window.confirm(noOpenTimesQuestion(row.program.title))) emailLink = false;
-      if (!emailLink && !window.confirm(`Move ${name} to Passed screening without emailing a link? Send it later with the Interview column on Applications.`)) return;
-    }
     const previous = row;
     setSaving((s) => ({ ...s, [row.id]: true }));
     setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, ...stepFields(value) } : r)));
     try {
-      if (emailLink) {
-        let result = await passScreeningAndSendInvite(row.id, row.updatedAt, { allowWithoutTimes: row.openTimes === 0 });
-        if (!result.success && "code" in result && result.code === "noOpenTimes") {
-          if (!window.confirm(noOpenTimesQuestion(row.program.title))) throw new Error("Not changed. Add interview times under Interviews first.");
-          result = await passScreeningAndSendInvite(row.id, row.updatedAt, { allowWithoutTimes: true });
-        }
-        if (!result.success) throw new Error(result.error || "Could not save.");
-        const sent = result;
-        setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: sent.updatedAt, status: sent.status, stage: sent.stage, interview: { ...r.interview, link: sent.emailed ? "emailed" : sent.url ? "made" : r.interview.link, linkSentAt: sent.emailed ? new Date().toISOString() : r.interview.linkSentAt } } : r)));
-        setSaveNote(sent.warning ? { text: `${name}: ${sent.warning}`, ok: false } : { text: `Saved; link emailed to ${sent.recipients.join(", ")}`, ok: true });
-        return;
-      }
       const result = await setApplicationStep(row.id, value, row.updatedAt, enrollment);
       if (!result.success) throw new Error(result.error || "Could not save.");
       // What the interview rules did on the server (src/lib/interview-rules.ts): links stop when leaving Passed
       // screening, a booked time that has not started is freed, an ended one is detached when coming back.
       const freed = (upcoming && value !== "SCREENED") || (value === "SCREENED" && Boolean(slot) && new Date(slot!.endsAt).getTime() <= Date.now());
-      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, ...(freed ? { interviewDate: null } : {}), interview: { slot: freed ? null : r.interview.slot, link: from === "SCREENED" ? null : r.interview.link, linkSentAt: from === "SCREENED" ? null : r.interview.linkSentAt } } : r)));
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, ...(freed ? { interviewDate: null } : {}), interview: from === "SCREENED" ? { slot: freed ? null : r.interview.slot, link: null, linkSentAt: null, offered: 0, offeredOpen: 0 } : { ...r.interview, slot: freed ? null : r.interview.slot } } : r)));
       setSaveNote({ text: "Saved", ok: true });
     } catch (error) {
       setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
@@ -225,6 +212,44 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
       setSaving((s) => { const n = { ...s }; delete n[row.id]; return n; });
     }
   }, [saving]);
+
+  // Applied → Passed screening: the "Interview times" dialog (shared with Applications) for `offerRow`.
+  const markSaving = (id: string, on: boolean) => setSaving((s) => { const n = { ...s }; if (on) n[id] = true; else delete n[id]; return n; });
+  const submitOffer = async (action: OfferAction, slotIds: string[]): Promise<OfferResult> => {
+    const row = offerRow;
+    if (!row) return { ok: false, error: "Close this window and try again." };
+    const name = row.user.name || row.user.email;
+    markSaving(row.id, true);
+    try {
+      const result = await passScreeningAndSendInvite(row.id, row.updatedAt, slotIds, { email: action === "email" });
+      if (!result.success) return { ok: false, error: result.error };
+      const madeLink = Boolean(result.url);
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, interview: { ...r.interview, link: result.emailed ? "emailed" : madeLink ? "made" : r.interview.link, linkSentAt: result.emailed ? new Date().toISOString() : r.interview.linkSentAt, offered: madeLink ? result.offered : r.interview.offered, offeredOpen: madeLink ? result.offered : r.interview.offeredOpen } } : r)));
+      // Moved, but the email (or the link) did not go through: the dialog stays open so the link can still be copied.
+      if (result.warning) {
+        setSaveNote({ text: `${name}: ${result.warning}`, ok: false });
+        return { ok: false, error: result.warning };
+      }
+      setSaveNote({ text: action === "email" ? `Saved; link emailed to ${result.recipients.join(", ")} (${result.offered} time${result.offered === 1 ? "" : "s"})` : `Saved; the link offers ${result.offered} time${result.offered === 1 ? "" : "s"} (nothing emailed)`, ok: true });
+      return { ok: true, url: action === "copy" ? result.url : null, offered: result.offered };
+    } finally {
+      markSaving(row.id, false);
+    }
+  };
+  const moveWithoutLink = async (): Promise<OfferResult> => {
+    const row = offerRow;
+    if (!row) return { ok: false, error: "Close this window and try again." };
+    markSaving(row.id, true);
+    try {
+      const result = await setApplicationStep(row.id, "SCREENED", row.updatedAt);
+      if (!result.success) return { ok: false, error: result.error || "Could not save." };
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage } : r)));
+      setSaveNote({ text: "Saved; no link sent (send one later from the Interview column on Applications)", ok: true });
+      return { ok: true };
+    } finally {
+      markSaving(row.id, false);
+    }
+  };
 
   const remove = async (row: SheetRow) => {
     if (!window.confirm(`Delete the application of ${row.user.name || row.user.email}? This cannot be undone.`)) return;
@@ -353,7 +378,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
                       if (field === "interviewDate" && r.interview.slot) return <td key={c.key} className={cellClass}><span className="block px-2 py-1.5 font-mono text-[13px] text-slate-700" title="Set by the booking. Change or cancel it on Applications or Interviews.">{bookedTime(r)}</span></td>;
                       return <td key={c.key} className={cellClass}><input disabled={!!saving[r.id]} type="date" value={kstDay(r[field])} onChange={(e) => void save(r, field, e.target.value)} className={`${inputClass} font-mono`} /></td>;
                     }
-                    if (c.kind === "interview") { const text = interviewText(r); return <td key={c.key} className={cellClass}><span className={`block px-2 py-1.5 text-[13px] ${text.startsWith("No link") || text.startsWith("Link made") ? "text-amber-700" : "text-slate-700"}`}>{text || <span className="text-slate-300">—</span>}</span></td>; }
+                    if (c.kind === "interview") { const text = interviewText(r); return <td key={c.key} className={cellClass}><span className={`block px-2 py-1.5 text-[13px] ${text.endsWith(NO_OFFERED_TIME) ? "text-rose-700" : text.startsWith("No link") || text.startsWith("Link made") ? "text-amber-700" : "text-slate-700"}`}>{text || <span className="text-slate-300">—</span>}</span></td>; }
                     if (c.kind === "textarea") { const field = c.key as "interviewComments" | "generalComments"; return <td key={c.key} className={cellClass}><textarea key={`${r.id}-${field}-${rowMode}`} disabled={!!saving[r.id]} rows={textareaRows} defaultValue={r[field] || ""} onBlur={(e) => { if (e.target.value !== (r[field] || "")) void save(r, field, e.target.value); }} placeholder="…" className={`${inputClass} resize-none leading-snug`} /></td>; }
                     if (c.kind === "resume") { const site = typeof r.form.resumeUrl === "string" ? r.form.resumeUrl : ""; const drive = typeof r.form.resumeDriveUrl === "string" ? r.form.resumeDriveUrl : ""; return <td key={c.key} className={cellClass}><div className="flex flex-wrap gap-2 px-2 py-1.5 text-xs font-semibold">{site && <a href={site} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-700 hover:underline">PDF <ExternalLink className="h-3 w-3" /></a>}{drive && <a href={drive} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-emerald-700 hover:underline">Drive <ExternalLink className="h-3 w-3" /></a>}{!site && !drive && <span className="text-slate-300">—</span>}</div></td>; }
                     const value = c.get(r);
@@ -397,6 +422,17 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
           </aside>
         )}
       </div>
+      {offerRow && (
+        <OfferTimesDialog
+          key={offerRow.id}
+          applicationId={offerRow.id}
+          studentName={offerRow.user.name || offerRow.user.email}
+          movesStep
+          onSubmit={submitOffer}
+          onSkip={moveWithoutLink}
+          onClose={() => setOfferRow(null)}
+        />
+      )}
       {saving && Object.keys(saving).length > 0 && <div className="pointer-events-none fixed bottom-4 right-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving…</div>}
     </div>
   );

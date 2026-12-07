@@ -8,16 +8,21 @@ import { ui } from "../_components/admin-ui";
 
 const dangerSmall = ui.btnSmall.replace("border-slate-200", "border-rose-200").replace("text-slate-700", "text-rose-700").replace("hover:bg-slate-50", "hover:bg-rose-50");
 
-/** Delete an open time, or cancel the booking on a booked one (the applicant is emailed the link to choose again). */
-export function SlotActions({ slotId, booked, label }: { slotId: string; booked: boolean; label: string }) {
+/**
+ * Delete an open time (it also disappears from the links that offered it), or cancel the booking on a booked one (the
+ * applicant is emailed to choose another offered time).
+ */
+export function SlotActions({ slotId, booked, label, offeredTo = 0 }: { slotId: string; booked: boolean; label: string; offeredTo?: number }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function act() {
     const question = booked
-      ? `Cancel the booking on ${label}? The time becomes free and the applicant is emailed the link to choose another time.`
-      : `Delete the open time ${label}?`;
+      ? `Cancel the booking on ${label}? The time becomes free for anyone else it is offered to, and the applicant is emailed to choose another of their offered times.`
+      : offeredTo > 0
+        ? `Delete the open time ${label}? It is offered to ${offeredTo} applicant${offeredTo === 1 ? "" : "s"} and disappears from their choices.`
+        : `Delete the open time ${label}?`;
     if (!window.confirm(question)) return;
     setBusy(true); setError("");
     const result = booked ? await cancelSlotBooking(slotId) : await deleteInterviewSlot(slotId);

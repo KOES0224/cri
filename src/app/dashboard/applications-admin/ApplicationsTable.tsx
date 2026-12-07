@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { MessageSquare, Map, Send, Trash2, XSquare } from "lucide-react";
 import StudentAccountControl from "./StudentAccountControl";
 import InterviewCell, { type InterviewNote } from "./InterviewCell";
-import { updateApplicationStepStatus, setApplicationStep, addUserComment, deleteApplication } from "@/app/actions/adminApplications";
+import OfferTimesDialog, { type OfferAction, type OfferResult } from "./OfferTimesDialog";
+import { updateApplicationStepStatus, setApplicationStep, addUserComment, deleteApplication, getInterviewLink, passScreeningAndSendInvite, sendInterviewLink } from "@/app/actions/adminApplications";
 import { sendMessage } from "@/app/actions/messages";
 import { PIPELINE_STEPS, STEP_META, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
 import { formatKST } from "@/lib/formatKST";
@@ -27,8 +28,11 @@ export type AdminApplicationRow = {
   steps: Array<{ id: string; title: string; status: string; order: number }>;
   resumeUrl: string;
   resumeDriveUrl: string;
-  /** inviteUrl: the current link (absolute, for Copy link); inviteSentAt: the last email that went out with it; openTimes: times an applicant of this program could book now. */
-  interview: { inviteUrl: string | null; inviteSentAt: string | null; slot: { startsAt: string; endsAt: string; meetingLink: string | null } | null; openTimes: number };
+  /**
+   * inviteUrl: the current link (absolute, for Copy link); inviteSentAt: the last email that went out with it; offered:
+   * how many times the link offers; offeredOpen: how many of them the applicant can still book now.
+   */
+  interview: { inviteUrl: string | null; inviteSentAt: string | null; slot: { startsAt: string; endsAt: string; meetingLink: string | null } | null; offered: number; offeredOpen: number };
 };
 
 // Variants of the shared classes (replacing a class, never stacking two values of one property).
@@ -37,6 +41,9 @@ const actionsCell = ui.td.replace("px-4", "px-2");
 const smallSelect = ui.select.replace("text-sm", "text-xs");
 
 const ENROLL_CONFIRM = "Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.";
+
+const timesText = (n: number) => `${n} time${n === 1 ? "" : "s"}`;
+const leftOut = (n: number) => (n > 0 ? ` ${n} chosen time${n === 1 ? " was" : "s were"} no longer open and left out.` : "");
 
 export default function ApplicationsTable({ initialApplications }: { initialApplications: AdminApplicationRow[] }) {
   const router = useRouter();
@@ -62,6 +69,41 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
   const noteSeq = useRef(0);
   const [notices, setNotices] = useState<Array<InterviewNote & { id: number }>>([]);
   const addNotice = (note: InterviewNote) => setNotices(prev => [{ ...note, id: ++noteSeq.current }, ...prev].slice(0, 5));
+
+  // The "Interview times" dialog (src/app/dashboard/applications-admin/OfferTimesDialog.tsx), held here rather than in
+  // the row: moving an Applied row to Passed screening refreshes the list, and the row may leave the current tab.
+  const [offer, setOffer] = useState<{ app: AdminApplicationRow; step: PipelineStep } | null>(null);
+  const submitOffer = async (action: OfferAction, slotIds: string[]): Promise<OfferResult> => {
+    if (!offer) return { ok: false, error: "Close this window and try again." };
+    const { app, step } = offer;
+    const who = app.studentName || app.user.name || app.user.email;
+    if (step === "APPLIED") {
+      const result = await passScreeningAndSendInvite(app.id, app.updatedAt, slotIds, { email: action === "email" });
+      if (!result.success) return { ok: false, error: result.error };
+      patchRow(app.id, { status: result.status, stage: result.stage, updatedAt: result.updatedAt });
+      router.refresh();
+      // Moved, but the email (or the link) did not go through: said in the list and in the dialog, which stays open
+      // so the link can still be copied.
+      if (result.warning) {
+        addNotice({ text: `${who}: ${result.warning}`, ok: false });
+        return { ok: false, error: result.warning };
+      }
+      addNotice({ text: action === "email" ? `${who}: moved to Passed screening; link emailed to ${result.recipients.join(", ")} (offers ${timesText(result.offered)}).${leftOut(result.dropped)}` : `${who}: moved to Passed screening; the link offers ${timesText(result.offered)} (nothing emailed).${leftOut(result.dropped)}`, ok: true });
+      return { ok: true, url: action === "copy" ? result.url : null, offered: result.offered };
+    }
+    if (action === "email") {
+      const result = await sendInterviewLink(app.id, slotIds);
+      router.refresh();
+      if (!result.success) return { ok: false, error: result.error };
+      addNotice({ text: `${who}: link emailed to ${result.recipients.join(", ")} (offers ${timesText(result.offered)}).${leftOut(result.dropped)}`, ok: true });
+      return { ok: true };
+    }
+    const result = await getInterviewLink(app.id, slotIds);
+    if (!result.success) return { ok: false, error: result.error };
+    router.refresh();
+    addNotice({ text: `${who}: the link now offers ${timesText(result.offered)} (nothing emailed).${leftOut(result.dropped)}`, ok: true });
+    return { ok: true, url: result.url, offered: result.offered };
+  };
 
   const handleDelete = async (appId: string) => {
     if (!confirm("Are you sure you want to permanently delete this application and all associated steps? This action cannot be undone.")) return;
@@ -196,7 +238,7 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
                     <div className="mt-1 w-36 text-[11px] text-slate-400">{currentTimeline ? `Timeline: ${currentTimeline.title}` : app.steps.length ? "Timeline complete" : "No timeline"}</div>
                   </td>
                   <td className={ui.td}>
-                    <InterviewCell app={app} step={step} disabled={busy} onChanged={patch => { patchRow(app.id, patch); router.refresh(); }} onNotice={addNotice} />
+                    <InterviewCell app={app} step={step} disabled={busy} onChanged={patch => { patchRow(app.id, patch); router.refresh(); }} onNotice={addNotice} onOfferTimes={() => setOffer({ app, step })} />
                   </td>
                   <td className={actionsCell}>
                     <div className="ml-auto grid w-fit grid-cols-2 gap-0.5">
@@ -212,6 +254,17 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
           </tbody>
         </table>
       </div>
+
+      {offer && (
+        <OfferTimesDialog
+          key={offer.app.id}
+          applicationId={offer.app.id}
+          studentName={offer.app.studentName || offer.app.user.name || offer.app.user.email}
+          movesStep={offer.step === "APPLIED"}
+          onSubmit={submitOffer}
+          onClose={() => setOffer(null)}
+        />
+      )}
 
       {activeCommentApp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="comment-title">

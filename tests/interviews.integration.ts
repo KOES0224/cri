@@ -60,7 +60,7 @@ const workflow = require('../src/lib/application-workflow');
 const pipeline = require('../src/lib/application-pipeline');
 const interviews = require('../src/lib/interviews');
 const overview = require('../src/lib/admin-overview');
-const { kstDateKey } = require('../src/lib/interview-slots');
+const { kstDateKey, formatSlotKo, formatSlotPlainEn } = require('../src/lib/interview-slots');
 const adminActions = require('../src/app/actions/adminApplications');
 const interviewActions = require('../src/app/actions/interviews');
 const userActions = require('../src/app/actions/users');
@@ -102,17 +102,31 @@ async function current(id: string) {
   return db.application.findUniqueOrThrow({ where: { id } });
 }
 
-/** An application at Passed screening with an emailed link. */
-async function screened(n: number, programId = programA) {
-  const app = await makeApplicant(n, programId);
-  await workflow.changeApplicationStep(app.id, 'SCREENED', admin, app.updatedAt);
-  const invite = await interviews.sendInvite(app.id, { createdBy: adminId });
-  return { app, token: invite.token as string };
-}
-
 async function makeSlot(hoursFromNow: number, minutes = 30, extra: Record<string, unknown> = {}) {
   const startsAt = new Date(Math.round((Date.now() + hoursFromNow * H) / 60_000) * 60_000);
   return db.interviewSlot.create({ data: { startsAt, endsAt: new Date(startsAt.getTime() + minutes * 60_000), note: SLOT_NOTE, ...extra } });
+}
+
+/**
+ * An application at Passed screening with an emailed link offering `offered` (a link needs at least one time; without
+ * any named, a time of its own about 200 days ahead, for its program).
+ */
+async function screened(n: number, programId = programA, offered: Array<{ id: string }> = []) {
+  const app = await makeApplicant(n, programId);
+  await workflow.changeApplicationStep(app.id, 'SCREENED', admin, app.updatedAt);
+  const times = offered.length ? offered : [await makeSlot(24 * 200 + n, 30, programId === programA ? {} : { programId })];
+  const invite = await interviews.sendInvite(app.id, times.map(time => time.id), { createdBy: adminId });
+  return { app, token: invite.token as string };
+}
+
+/** Adds times to the application's live link, keeping the ones it offers (what "Change offered times" saves). */
+async function offer(app: { id: string }, ...slots: Array<{ id: string }>) {
+  const live = await interviews.activeInvite(app.id);
+  return interviews.createInvite(app.id, [...(live?.slotIds ?? []), ...slots.map(slot => slot.id)], { createdBy: adminId });
+}
+
+async function offeredIds(token: string): Promise<string[]> {
+  return [...(await db.interviewInvite.findUniqueOrThrow({ where: { token } })).slotIds].sort();
 }
 
 async function holdSlot(slotId: string, applicationId: string, bookedAt: Date) {
@@ -168,19 +182,21 @@ after(async () => {
   await db.$disconnect();
 });
 
-test('pass screening emails a link; resending reuses it; a new link switches the older one off', async () => {
+test('pass screening emails the offered times; new times keep the link and replace the set; a switched-off link stops', async () => {
   const app = await makeApplicant(1);
-  await makeSlot(36); // an open time, so the family can book something
-  const result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt);
+  const t1 = await makeSlot(36), t2 = await makeSlot(37), t3 = await makeSlot(38);
+  const result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, [t1.id, t2.id]);
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal(result.step, 'SCREENED');
   assert.equal(result.emailed, true);
+  assert.deepEqual({ offered: result.offered, dropped: result.dropped }, { offered: 2, dropped: 0 });
   const row = await current(app.id);
   assert.deepEqual({ status: row.status, stage: row.stage }, { status: 'PENDING', stage: 'INTERVIEW' });
   const invites = await db.interviewInvite.findMany({ where: { applicationId: app.id } });
   assert.equal(invites.length, 1);
   const token = invites[0].token;
   assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(await offeredIds(token), [t1.id, t2.id].sort());
   const e = emails(1);
   assert.equal(invites[0].sentTo, [e.account, e.student, e.parent].join(', '));
   const mail = mails.at(-1)!;
@@ -189,87 +205,141 @@ test('pass screening emails a link; resending reuses it; a new link switches the
   assert.ok(mail.text.includes(`https://example.test/interview/${token}`));
   assert.ok(mail.text.indexOf('안녕하세요') < mail.text.indexOf('Hello from CRI'), 'Korean first, then English');
   assert.ok(mail.idempotencyKey);
+  // The offered times, in Korea time, in both parts; nothing else from the pool.
+  const [ko, en] = mail.text.split('Hello from CRI');
+  for (const slot of [t1, t2]) {
+    assert.ok(ko.includes(`- ${formatSlotKo(slot.startsAt, slot.endsAt)}`), 'Korean list');
+    assert.ok(en.includes(`- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)}`), 'English list');
+  }
+  assert.ok(!mail.text.includes(formatSlotPlainEn(t3.startsAt, t3.endsAt)));
   // The applicant's tracker follows: review done, interview in progress.
   const steps = await db.applicationStep.findMany({ where: { applicationId: app.id }, orderBy: { order: 'asc' } });
   assert.deepEqual(steps.map(s => s.status), ['COMPLETED', 'COMPLETED', 'IN_PROGRESS', 'UPCOMING']);
   const audit = await db.userActivity.findFirstOrThrow({ where: { userId: app.userId, action: 'STATUS_CHANGE' } });
   assert.match(audit.content!, /Step: Applied → Passed screening/);
 
-  const resent = await adminActions.sendInterviewLink(app.id);
-  assert.equal(resent.success, true);
+  // New times on the same link: the same token, the set replaced, and a new email (a new idempotency key).
+  const resent = await adminActions.sendInterviewLink(app.id, [t2.id, t3.id]);
+  assert.equal(resent.success, true, JSON.stringify(resent));
   assert.equal(resent.url, `https://example.test/interview/${token}`);
+  assert.deepEqual(await offeredIds(token), [t2.id, t3.id].sort());
+  const second = mails.at(-1)!;
+  assert.notEqual(second.idempotencyKey, mail.idempotencyKey, 'a changed selection is a new email');
+  assert.ok(second.text.includes(formatSlotKo(t3.startsAt, t3.endsAt)) && !second.text.includes(formatSlotKo(t1.startsAt, t1.endsAt)));
   assert.equal(await db.interviewInvite.count({ where: { applicationId: app.id, revokedAt: null } }), 1);
-  const copied = await adminActions.getInterviewLink(app.id);
+  // Copy link: the same address, now offering only what was ticked; nothing is emailed.
+  const before = mails.length;
+  const copied = await adminActions.getInterviewLink(app.id, [t3.id]);
+  assert.equal(copied.success, true, JSON.stringify(copied));
   assert.equal(copied.url, resent.url);
+  assert.equal(copied.offered, 1);
+  assert.deepEqual(await offeredIds(token), [t3.id]);
+  assert.equal(mails.length, before);
+  assert.equal((await interviews.createInvite(app.id, [t1.id], { createdBy: adminId })).token, token, 'a live link is never replaced');
 
-  const fresh = await interviews.createInvite(app.id, { createdBy: adminId });
-  assert.notEqual(fresh.token, token);
+  // Leaving Passed screening switches the link off; offering times again makes a new one, and the old one cannot book.
+  const back = await adminActions.setApplicationStep(app.id, 'APPLIED', (await current(app.id)).updatedAt);
+  assert.equal(back.success, true, JSON.stringify(back));
   assert.ok((await db.interviewInvite.findUniqueOrThrow({ where: { token } })).revokedAt);
-  assert.equal((await interviews.activeInvite(app.id)).token, fresh.token);
-  // An old link can no longer book.
-  const slot = await makeSlot(40);
-  assert.deepEqual(await interviews.bookSlot(token, slot.id), { ok: false, code: 'linkInactive' });
+  const again = await adminActions.passScreeningAndSendInvite(app.id, back.updatedAt, [t1.id]);
+  assert.equal(again.success, true, JSON.stringify(again));
+  const fresh = await interviews.activeInvite(app.id);
+  assert.notEqual(fresh.token, token);
+  assert.equal(again.url, `https://example.test/interview/${fresh.token}`);
+  assert.deepEqual(fresh.slotIds, [t1.id]);
+  assert.deepEqual(await interviews.bookSlot(token, t1.id), { ok: false, code: 'linkInactive' });
 
   // Only Applied or Passed screening get a link.
   const declined = await makeApplicant(20);
   await workflow.changeApplicationStep(declined.id, 'NOT_ACCEPTED', admin, declined.updatedAt);
-  const refused = await adminActions.passScreeningAndSendInvite(declined.id, (await current(declined.id)).updatedAt);
+  const refused = await adminActions.passScreeningAndSendInvite(declined.id, (await current(declined.id)).updatedAt, [t2.id]);
   assert.equal(refused.success, false);
 });
 
-test('no open interview time: pass screening and send link ask first; counts follow the applicant page', async () => {
-  // Only this run's open times exist in the disposable database; take them away so program D has none.
-  await db.interviewSlot.deleteMany({ where: { applicationId: null, note: SLOT_NOTE } });
-  assert.equal(await interviews.openSlotCount(programD), 0, 'no other open time may exist in the test database');
+test('the invitation lists at most 12 times, then says how many more', async () => {
+  const many = [];
+  for (let i = 0; i < 14; i++) many.push(await makeSlot(24 * 150 + i));
+  const app = await makeApplicant(54);
+  const result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, many.map(slot => slot.id));
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.offered, 14);
+  const mail = mails.at(-1)!;
+  assert.equal((mail.text.match(/^- 20\d\d년 /gm) ?? []).length, 12);
+  assert.ok(mail.text.includes('- 외 2개'));
+  assert.ok(mail.text.includes('- and 2 more'));
+  assert.ok(mail.text.includes(formatSlotKo(many[11].startsAt, many[11].endsAt)) && !mail.text.includes(formatSlotKo(many[12].startsAt, many[12].endsAt)), 'the earliest twelve');
+});
+
+test('no link without an offered time that can be booked; the offered ids are checked against the pool', async () => {
   const app = await makeApplicant(40, programD);
-  const refused = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt);
-  assert.deepEqual({ success: refused.success, code: refused.code }, { success: false, code: 'noOpenTimes' });
-  assert.match(refused.error, /no open interview times for QA Interview Program D/);
+  const holder = await makeApplicant(39, programD);
+  const booked = await makeSlot(30, 30, { programId: programD });
+  await holdSlot(booked.id, holder.id, new Date());
+  const tooSoon = await makeSlot(6, 30, { programId: programD });
+  const otherProgram = await makeSlot(31, 30, { programId: programE });
+  const deleted = await makeSlot(32, 30, { programId: programD });
+  await db.interviewSlot.delete({ where: { id: deleted.id } });
+  // Nothing ticked, junk, or only times that cannot be booked: refused, and nothing changes.
+  for (const ids of [[], ['not a slot id!'], [booked.id, tooSoon.id, otherProgram.id, deleted.id]] as string[][]) {
+    const refused = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, ids);
+    assert.equal(refused.success, false, JSON.stringify(ids));
+  }
+  assert.match((await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, [])).error, /Choose at least one interview time/);
+  assert.match((await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, [booked.id, tooSoon.id])).error, /None of the chosen times can be offered/);
+  const tooMany = Array.from({ length: 51 }, (_, i) => `c${String(i).padStart(24, '0')}`);
+  assert.match((await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, tooMany)).error, /at most 50 times/);
   assert.equal((await current(app.id)).stage, 'REVIEW', 'nothing changed');
   assert.equal(await db.interviewInvite.count({ where: { applicationId: app.id } }), 0);
 
-  // Confirmed by the admin: moved and emailed anyway.
-  const sent = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, { allowWithoutTimes: true });
+  // Bookable ones among the others: kept (its program's and any program's); the rest left out and counted.
+  const own = await makeSlot(33, 30, { programId: programD }), any = await makeSlot(34);
+  const sent = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, [own.id, any.id, booked.id, tooSoon.id, otherProgram.id, deleted.id, own.id]);
   assert.equal(sent.success, true, JSON.stringify(sent));
-  assert.equal(sent.emailed, true);
-  const resend = await adminActions.sendInterviewLink(app.id);
-  assert.equal(resend.code, 'noOpenTimes');
-  assert.equal((await adminActions.sendInterviewLink(app.id, { allowWithoutTimes: true })).success, true);
+  assert.deepEqual({ offered: sent.offered, dropped: sent.dropped, emailed: sent.emailed }, { offered: 2, dropped: 4, emailed: true });
+  const invite = await interviews.activeInvite(app.id);
+  assert.deepEqual([...invite.slotIds].sort(), [own.id, any.id].sort());
+  const check = await interviews.checkOfferedTimes(programD, [own.id, any.id, booked.id, tooSoon.id, otherProgram.id]);
+  assert.deepEqual({ ok: check.ok, ids: [...check.ids].sort(), dropped: check.dropped }, { ok: true, ids: [own.id, any.id].sort(), dropped: 3 });
 
-  // Counts use the same rules as the applicant's page: own program or any program, 12+ hours ahead, not taken.
-  const own = await makeSlot(30, 30, { programId: programD });
-  await makeSlot(31, 30, { programId: programE });
-  await makeSlot(6, 30, { programId: programD }); // too soon to book
-  assert.equal(await interviews.openSlotCount(programD), 1);
-  let counts = await interviews.openSlotCounts([programD, programE, programC]);
-  assert.deepEqual([counts.get(programD), counts.get(programE), counts.get(programC)], [1, 1, 0]);
-  await makeSlot(32);
-  counts = await interviews.openSlotCounts([programD, programE, programC]);
-  assert.deepEqual([counts.get(programD), counts.get(programE), counts.get(programC)], [2, 2, 1]);
-  assert.deepEqual((await interviews.openSlotsFor({ programId: programD })).map((slot: any) => slot.id).sort(), (await db.interviewSlot.findMany({ where: { note: SLOT_NOTE, applicationId: null, startsAt: { gt: new Date(Date.now() + 12 * H) }, OR: [{ programId: null }, { programId: programD }] }, select: { id: true } })).map(slot => slot.id).sort());
-  assert.ok((await interviews.openSlotsFor({ programId: programD })).some((slot: any) => slot.id === own.id));
-  assert.equal((await adminActions.sendInterviewLink(app.id)).success, true, 'with open times no confirmation is needed');
+  // At Passed screening too: email, copy and the library refuse an empty or unusable choice and keep the link's times.
+  assert.equal((await adminActions.sendInterviewLink(app.id, [])).success, false);
+  assert.equal((await adminActions.getInterviewLink(app.id, [booked.id, otherProgram.id])).success, false);
+  await assert.rejects(() => interviews.sendInvite(app.id, []), /Choose at least one interview time/);
+  await assert.rejects(() => interviews.ensureInvite(app.id, [tooSoon.id]), /None of the chosen times can be offered/);
+  await assert.rejects(() => interviews.createInvite(app.id, []), /Choose at least one interview time/);
+  assert.deepEqual(await offeredIds(invite.token), [own.id, any.id].sort(), 'unchanged');
+  // Admins only.
+  session = { user: { id: holder.userId, role: 'STUDENT' } };
+  try {
+    assert.equal((await adminActions.sendInterviewLink(app.id, [own.id])).success, false);
+    assert.equal((await adminActions.getInterviewLink(app.id, [own.id])).success, false);
+    assert.equal((await adminActions.getInterviewOffer(app.id)).success, false);
+    assert.equal((await adminActions.addInterviewTimes({ date: kstDateKey(new Date(Date.now() + 60 * 86400_000)), from: '10:00', to: '11:00', length: 30, gap: 0 })).success, false);
+  } finally {
+    session = { user: { id: adminId, role: 'ADMIN', name: 'QA Admin' } };
+  }
 });
 
 test('a link whose email failed is not shown as emailed; a later send that works is', async () => {
-  await makeSlot(34);
+  const slot = await makeSlot(34);
   const app = await makeApplicant(41);
   mailFailure = 'rate_limit_exceeded';
   let result: any;
-  try { result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt); } finally { mailFailure = null; }
+  try { result = await adminActions.passScreeningAndSendInvite(app.id, app.updatedAt, [slot.id]); } finally { mailFailure = null; }
   assert.equal(result.success, true, 'the step still moves');
   assert.equal(result.emailed, false);
   assert.match(result.warning, /email was not sent \(rate_limit_exceeded\)/);
   const invite = await db.interviewInvite.findFirstOrThrow({ where: { applicationId: app.id } });
   assert.equal(invite.sentTo, null);
+  assert.deepEqual(invite.slotIds, [slot.id], 'the offered times are saved even when the email failed');
   let info = (await interviews.interviewInfoFor([app.id])).get(app.id);
   assert.equal(info.invite.emailed, false, 'the list says "Link made, not emailed"');
 
   mailFailure = 'send failed';
-  try { assert.equal((await adminActions.sendInterviewLink(app.id)).success, false); } finally { mailFailure = null; }
+  try { assert.equal((await adminActions.sendInterviewLink(app.id, [slot.id])).success, false); } finally { mailFailure = null; }
   assert.equal((await db.interviewInvite.findUniqueOrThrow({ where: { token: invite.token } })).sentTo, null);
 
-  const resent = await adminActions.sendInterviewLink(app.id);
+  const resent = await adminActions.sendInterviewLink(app.id, [slot.id]);
   assert.equal(resent.success, true);
   const after = await db.interviewInvite.findUniqueOrThrow({ where: { token: invite.token } });
   assert.equal(after.sentTo, [emails(41).account, emails(41).student, emails(41).parent].join(', '));
@@ -280,8 +350,8 @@ test('a link whose email failed is not shown as emailed; a later send that works
 });
 
 test('two applicants claiming the same time: exactly one wins and gets the calendar event', async () => {
-  const a = await screened(2), b = await screened(3);
   const slot = await makeSlot(48);
+  const a = await screened(2, programA, [slot]), b = await screened(3, programA, [slot]);
   const results = await Promise.all([interviews.bookSlot(a.token, slot.id, { timeZone: 'America/New_York' }), interviews.bookSlot(b.token, slot.id)]);
   assert.equal(results.filter((r: any) => r.ok).length, 1, JSON.stringify(results));
   assert.deepEqual(results.find((r: any) => !r.ok), { ok: false, code: 'slotTaken' });
@@ -312,6 +382,7 @@ test('two applicants claiming the same time: exactly one wins and gets the calen
 test('moving a booking frees the old time; the same time is a no-op; 12-hour lead and program are enforced', async () => {
   const c = await screened(4);
   const s1 = await makeSlot(50), s2 = await makeSlot(52);
+  await offer(c.app, s1, s2);
   const first = await interviews.bookSlot(c.token, s1.id);
   assert.equal(first.ok, true);
   const eventId = (await db.interviewSlot.findUniqueOrThrow({ where: { id: s1.id } })).calendarEventId;
@@ -330,18 +401,21 @@ test('moving a booking frees the old time; the same time is a no-op; 12-hour lea
   assert.equal((await current(c.app.id)).interviewDate?.getTime(), s2.startsAt.getTime());
   assert.ok(mails.some(m => /Interview time changed/.test(m.subject)));
 
+  // Even on the link (written there directly, past the offer checks), a time too soon or of another program is refused.
   const tooSoon = await makeSlot(10);
-  assert.deepEqual(await interviews.bookSlot(c.token, tooSoon.id), { ok: false, code: 'slotTaken' });
   const otherProgram = await makeSlot(54, 30, { programId: programB });
+  await offer(c.app, tooSoon, otherProgram);
+  assert.deepEqual(await interviews.bookSlot(c.token, tooSoon.id), { ok: false, code: 'slotTaken' });
   assert.deepEqual(await interviews.bookSlot(c.token, otherProgram.id), { ok: false, code: 'slotTaken' });
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: s2.id } })).applicationId, c.app.id, 'a refused change keeps the booking');
-  const own = (await interviews.openSlotsFor({ programId: programA })).map((s: any) => s.id);
+  const own = (await interviews.openSlotsFor({ programId: programA }, (await interviews.activeInvite(c.app.id)).slotIds)).map((s: any) => s.id);
   assert.ok(!own.includes(tooSoon.id) && !own.includes(otherProgram.id) && !own.includes(s2.id) && own.includes(s1.id));
 
   // Google down: the booking still stands and the email carries an .ics file instead.
   google.fail = true;
   try {
     const s3 = await makeSlot(56, 30, { meetingUrl: 'https://zoom.example.test/j/123' });
+    await offer(c.app, s3);
     const viaFile = await interviews.bookSlot(c.token, s3.id);
     assert.equal(viaFile.ok, true);
     assert.equal(viaFile.slot.meetingLink, 'https://zoom.example.test/j/123');
@@ -358,6 +432,7 @@ test('moving a booking frees the old time; the same time is a no-op; 12-hour lea
 test('one application never holds two times, even with two bookings at once', async () => {
   const d = await screened(5);
   const x = await makeSlot(60), y = await makeSlot(62);
+  await offer(d.app, x, y);
   const results = await Promise.all([interviews.bookSlot(d.token, x.id), interviews.bookSlot(d.token, y.id)]);
   assert.ok(results.every((r: any) => r.ok), JSON.stringify(results));
   assert.equal(await db.interviewSlot.count({ where: { applicationId: d.app.id } }), 1);
@@ -368,6 +443,7 @@ test('the applicant can change or cancel until 6 hours before; admissions can ca
   const near = await makeSlot(5);
   await holdSlot(near.id, e.app.id, new Date(Date.now() - 86400_000));
   const later = await makeSlot(70);
+  await offer(e.app, near, later);
   assert.deepEqual(await interviews.bookSlot(e.token, later.id), { ok: false, code: 'tooLateToChange' });
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: near.id } })).applicationId, e.app.id);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: later.id } })).applicationId, null);
@@ -382,12 +458,14 @@ test('the applicant can change or cancel until 6 hours before; admissions can ca
   assert.match(apology.text, /We are sorry/);
   assert.match(apology.text, /인터뷰 시간\(.*, 한국 시간\)을 취소/, 'the Korean time says it is Korea time');
   assert.ok(apology.text.includes(`https://example.test/interview/${e.token}`), 'same link to choose again');
+  assert.ok(!(await offeredIds(e.token)).includes(near.id), 'the time admissions cancelled is no longer offered to this applicant');
 
   // Far enough ahead, the applicant cancels by themselves; Google tells the attendees.
   assert.equal((await interviews.bookSlot(e.token, later.id)).ok, true);
   const eventId = (await db.interviewSlot.findUniqueOrThrow({ where: { id: later.id } })).calendarEventId;
   assert.deepEqual(await interviews.cancelBookingByToken(e.token), { ok: true });
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: later.id } })).applicationId, null);
+  assert.ok((await offeredIds(e.token)).includes(later.id), 'an applicant who cancels may book the same time again');
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventId, updates: 'all' });
   assert.ok(mails.some(m => m.to === 'admissions@example.test' && /\[CRI interview\] cancelled/.test(m.subject)));
   assert.deepEqual(await interviews.cancelBookingByToken(e.token), { ok: false, code: 'noBooking' });
@@ -398,6 +476,7 @@ test('an interview whose time has passed moves the application to Interview done
   const past = await makeSlot(-2, 60);
   await holdSlot(past.id, f.app.id, new Date(Date.now() - 3 * 86400_000));
   const future = await makeSlot(30);
+  await offer(g.app, future);
   assert.equal((await interviews.bookSlot(g.token, future.id)).ok, true);
 
   const first = await interviews.completePastInterviews(new Date());
@@ -455,6 +534,7 @@ test('one reminder per booking, about a day ahead, never twice', async () => {
 test('step changes: Enrolled needs the confirmation; any move away frees a booked time quietly', async () => {
   const k = await screened(12);
   const slotK = await makeSlot(80);
+  await offer(k.app, slotK);
   assert.equal((await interviews.bookSlot(k.token, slotK.id)).ok, true);
   const eventK = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotK.id } })).calendarEventId;
   const mailCount = mails.length;
@@ -472,6 +552,7 @@ test('step changes: Enrolled needs the confirmation; any move away frees a booke
   // Forward before the booked time (interviewed another way, or decided without it): the time is released too.
   const m = await screened(13);
   const slotM = await makeSlot(82);
+  await offer(m.app, slotM);
   assert.equal((await interviews.bookSlot(m.token, slotM.id)).ok, true);
   const eventM = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotM.id } })).calendarEventId;
   const mailsM = mails.length;
@@ -481,7 +562,7 @@ test('step changes: Enrolled needs the confirmation; any move away frees a booke
   assert.equal((await current(m.app.id)).interviewDate, null);
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventM, updates: 'none' });
   assert.equal(mails.length, mailsM, 'no email to the applicant');
-  assert.ok((await interviews.openSlotsFor({ programId: programA })).some((slot: any) => slot.id === slotM.id), 'offered to others again');
+  assert.equal((await interviews.checkOfferedTimes(programA, [slotM.id])).ok, true, 'it can be offered to others again');
   const audit = await db.userActivity.findFirstOrThrow({ where: { userId: m.app.userId, action: 'STATUS_CHANGE' }, orderBy: { createdAt: 'desc' } });
   assert.match(audit.content!, /Step: Passed screening → Interview done[\s\S]*Booked interview released/);
   assert.equal(await db.interviewInvite.count({ where: { applicationId: m.app.id, revokedAt: null } }), 0);
@@ -543,11 +624,15 @@ test('step changes: Enrolled needs the confirmation; any move away frees a booke
 test('interview times are added in batches; overlapping batches are refused, also when sent at once', async () => {
   const date = kstDateKey(new Date(Date.now() + 45 * 86400_000));
   const base = { programId: null, meetingUrl: null, note: null, createdBy: adminId };
-  assert.deepEqual(await interviews.createSlots({ ...base, date, from: '10:00', to: '12:00', length: 30, gap: 0 }), { ok: true, created: 4 });
+  const batch = await interviews.createSlots({ ...base, date, from: '10:00', to: '12:00', length: 30, gap: 0 });
+  assert.deepEqual({ ok: batch.ok, created: batch.created }, { ok: true, created: 4 });
+  const made = await db.interviewSlot.findMany({ where: { id: { in: batch.ids } }, orderBy: { startsAt: 'asc' } });
+  assert.deepEqual(made.map(slot => slot.id), batch.ids, 'the new times, earliest first');
   const clash = await interviews.createSlots({ ...base, date, from: '11:15', to: '13:00', length: 30, gap: 0 });
   assert.equal(clash.ok, false);
   assert.match(clash.error, /overlaps an existing time/);
-  assert.deepEqual(await interviews.createSlots({ ...base, date, from: '12:00', to: '13:00', length: 30, gap: 0 }), { ok: true, created: 2 });
+  const after = await interviews.createSlots({ ...base, date, from: '12:00', to: '13:00', length: 30, gap: 0 });
+  assert.deepEqual({ ok: after.ok, created: after.created, ids: after.ids.length }, { ok: true, created: 2, ids: 2 });
   const date2 = kstDateKey(new Date(Date.now() + 46 * 86400_000));
   const race = await Promise.all([
     interviews.createSlots({ ...base, date: date2, from: '10:00', to: '11:00', length: 30, gap: 0 }),
@@ -566,6 +651,7 @@ test('interview times are added in batches; overlapping batches are refused, als
   assert.ok(created.every(s => s.meetingUrl === 'https://zoom.example.test/j/1'));
   assert.equal((await interviewActions.deleteInterviewSlot(created[0].id)).success, true);
   const p = await screened(16);
+  await offer(p.app, created[1]);
   assert.equal((await interviews.bookSlot(p.token, created[1].id)).ok, true);
   assert.equal((await interviewActions.deleteInterviewSlot(created[1].id)).success, false);
   assert.equal((await interviewActions.cancelSlotBooking(created[1].id)).success, true);
@@ -575,6 +661,7 @@ test('interview times are added in batches; overlapping batches are refused, als
 test('public actions: booking through the page action, rate limit and bad input', async () => {
   const q = await screened(17);
   const slot = await makeSlot(90);
+  await offer(q.app, slot);
   cookieJar.set(link.INTERVIEW_COOKIE, link.rememberInviteToken(undefined, q.token));
   const ref = link.inviteRef(q.token);
   assert.deepEqual(await interviewActions.bookInterviewTime('not-a-ref', slot.id), { ok: false, code: 'invalidLink' });
@@ -593,10 +680,13 @@ test('public actions: booking through the page action, rate limit and bad input'
 test('deleting an application frees its time; a booking left by a deleted account is freed by the interviews page', async () => {
   const r = await screened(18), s = await screened(19);
   const slotR = await makeSlot(95), slotS = await makeSlot(97);
+  await offer(r.app, slotR);
+  await offer(s.app, slotS);
   assert.equal((await interviews.bookSlot(r.token, slotR.id)).ok, true);
   assert.equal((await interviews.bookSlot(s.token, slotS.id)).ok, true);
   assert.equal((await adminActions.deleteApplication(r.app.id)).success, true);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotR.id } })).applicationId, null);
+  assert.equal(await db.interviewInvite.count({ where: { applicationId: r.app.id } }), 0, 'its link (and the addresses it went to) is deleted');
   assert.equal(google.deletes.at(-1).sendUpdates, 'none');
   const eventS = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotS.id } })).calendarEventId;
   await db.user.delete({ where: { id: s.app.userId } }); // cascades to the application, not to the slot
@@ -611,19 +701,23 @@ test('deleting an application frees its time; a booking left by a deleted accoun
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventS, updates: 'none' });
   await Promise.all([interviews.getInterviewBoard(), interviews.releaseOrphanedBookings()]);
   assert.equal(google.deletes.length, deletes + 1, 'never twice');
+  assert.equal(await db.interviewInvite.count({ where: { applicationId: s.app.id } }), 0, 'the orphaned link is deleted too');
 });
 
 test('deleting an account or a program in the dashboard frees its interview times and deletes their events', async () => {
   const t = await screened(43);
   const slotT = await makeSlot(99);
+  await offer(t.app, slotT);
   assert.equal((await interviews.bookSlot(t.token, slotT.id)).ok, true);
   const eventT = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotT.id } })).calendarEventId;
   assert.equal((await userActions.deleteUser(t.app.userId)).success, true);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: slotT.id } })).applicationId, null);
+  assert.equal(await db.interviewInvite.count({ where: { applicationId: t.app.id } }), 0);
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventT, updates: 'none' });
 
   const u = await screened(44, programE);
   const slotU = await makeSlot(101, 30, { programId: programE });
+  await offer(u.app, slotU);
   assert.equal((await interviews.bookSlot(u.token, slotU.id)).ok, true);
   const eventU = (await db.interviewSlot.findUniqueOrThrow({ where: { id: slotU.id } })).calendarEventId;
   const openE = await makeSlot(103, 30, { programId: programE });
@@ -631,6 +725,7 @@ test('deleting an account or a program in the dashboard frees its interview time
   assert.equal((await programActions.deleteProgram(programE)).success, true);
   assert.equal(await db.interviewSlot.count({ where: { id: { in: [slotU.id, openE.id] } } }), 0, "the program's own times go with it");
   assert.equal(await db.interviewSlot.count({ where: { id: anyProgram.id } }), 1);
+  assert.equal(await db.interviewInvite.count({ where: { applicationId: u.app.id } }), 0);
   assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventU, updates: 'none' });
 });
 
@@ -656,6 +751,7 @@ test('the emailed link keeps the token out of every page address; the page and i
   cookieJar.clear();
   const v = await screened(45);
   const slot = await makeSlot(107);
+  await offer(v.app, slot);
   const opened = await openEmailedLink(browserGet(`/interview/${v.token}`), { params: Promise.resolve({ token: v.token }) });
   assert.equal(opened.status, 303);
   const ref = link.inviteRef(v.token);
@@ -727,6 +823,7 @@ test('the dashboard button opens the interview page by application, for the appl
 test('the sheet shows the booking and the link; a booked interview date cannot be typed over', async () => {
   const y = await screened(48);
   const slot = await makeSlot(109);
+  await offer(y.app, slot);
   assert.equal((await interviews.bookSlot(y.token, slot.id)).ok, true);
   const refused = await adminActions.updateApplicationProcessingFields(y.app.id, { interviewDate: new Date('2026-12-30') }, (await current(y.app.id)).updatedAt);
   assert.equal(refused.success, false);
@@ -737,7 +834,7 @@ test('the sheet shows the booking and the link; a booked interview date cannot b
   assert.deepEqual(row.interview.slot, { startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() });
   assert.equal(row.interview.link, 'emailed');
   assert.ok(row.interview.linkSentAt);
-  assert.equal(typeof row.openTimes, 'number');
+  assert.deepEqual({ offered: row.interview.offered, open: row.interview.offeredOpen }, { offered: 2, open: 1 }, 'the booked time is no longer open');
   const z = await makeApplicant(49);
   assert.equal((await adminActions.updateApplicationProcessingFields(z.id, { interviewDate: new Date('2026-12-30') }, z.updatedAt)).success, true, 'without a booking the date stays editable');
 });
@@ -755,14 +852,136 @@ test('applications screened before the links: listed for the owner; the applican
   const rows = (await interviews.screenedWithoutLinks()).filter((row: any) => ids.includes(row.id));
   assert.deepEqual(rows.map((row: any) => `${row.id}:${row.dayOver}`).sort(), [`${past.id}:true`, `${future.id}:false`, `${none.id}:false`].sort());
   const info = await interviews.interviewInfoFor([past.id, none.id, linked.app.id]);
-  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(past.id)), { chooseUrl: null, booked: null, manual: { date: past.interviewDate!.toISOString(), over: true } });
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(past.id)), { chooseUrl: null, booked: null, manual: { date: past.interviewDate!.toISOString(), over: true }, waitingForTimes: false });
   const ahead = (await interviews.interviewInfoFor([future.id])).get(future.id);
   assert.deepEqual(interviews.applicantInterviewView('SCREENED', ahead).manual, { date: future.interviewDate!.toISOString(), over: false });
-  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(none.id)), { chooseUrl: null, booked: null, manual: null });
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info.get(none.id)), { chooseUrl: null, booked: null, manual: null, waitingForTimes: false });
   assert.equal(interviews.applicantInterviewView('SCREENED', info.get(linked.app.id)).chooseUrl, `/interview/open/${linked.app.id}`);
   // What scripts/interview-stage-check.ts --apply does with a past one.
   await workflow.changeApplicationStep(past.id, 'INTERVIEWED', { id: 'script', name: 'Interview stage check' }, past.updatedAt);
   assert.ok(!(await interviews.screenedWithoutLinks()).some((row: any) => row.id === past.id));
+});
+
+test('the applicant sees and books only the offered times; a pool time that was not offered is refused', async () => {
+  const a = await makeSlot(24 * 20), b = await makeSlot(24 * 20 + 1), extra = await makeSlot(24 * 20 + 2);
+  const one = await screened(55, programA, [a, b]);
+  const two = await screened(56, programA, [a, b]);
+  const choices = async (app: { id: string }) => (await interviews.openSlotsFor({ programId: programA }, (await interviews.activeInvite(app.id)).slotIds)).map((slot: any) => slot.id);
+  assert.deepEqual(await choices(one.app), [a.id, b.id], 'only the offered times, earliest first');
+  assert.deepEqual(await interviews.openSlotsFor({ programId: programA }, []), []);
+  assert.deepEqual(await interviews.bookSlot(one.token, extra.id), { ok: false, code: 'notOffered' });
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: extra.id } })).applicationId, null);
+  // The page's action answers the same, so the page reloads its list.
+  cookieJar.set(link.INTERVIEW_COOKIE, link.rememberInviteToken(undefined, one.token));
+  assert.deepEqual(await interviewActions.bookInterviewTime(link.inviteRef(one.token), extra.id), { ok: false, code: 'notOffered' });
+
+  // Offered to both: the first booking takes it, and it leaves the other's choices.
+  assert.equal((await interviews.bookSlot(one.token, a.id)).ok, true);
+  assert.deepEqual(await choices(two.app), [b.id]);
+  // A change to a time that was not offered is refused, and the booking stays.
+  assert.deepEqual(await interviews.bookSlot(one.token, extra.id), { ok: false, code: 'notOffered' });
+  assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: a.id } })).applicationId, one.app.id);
+  assert.equal((await interviews.bookSlot(two.token, b.id)).ok, true);
+  assert.deepEqual(await interviews.bookSlot(one.token, b.id), { ok: false, code: 'slotTaken' }, 'offered to both, booked by the other');
+  assert.deepEqual(await choices(one.app), [], '"Change time" has nothing else to offer');
+
+  // Admissions cancels the first booking: that time leaves this applicant's offer (it stays open for the other one);
+  // with nothing else open, the email says new times will follow instead of sending them to an empty list.
+  const before = mails.length;
+  assert.equal((await adminActions.cancelInterviewBooking(one.app.id)).success, true);
+  assert.deepEqual(await offeredIds(one.token), [b.id]);
+  assert.deepEqual(await choices(two.app), [a.id], 'free again for the other applicant it is offered to');
+  const notice = mails.slice(before).find(m => /Interview booking cancelled/.test(m.subject))!;
+  assert.ok(notice, 'the applicant is told');
+  assert.ok(!notice.text.includes(`/interview/${one.token}`), 'no link to an empty list');
+  assert.match(notice.text, /새로 고르실 수 있는 시간을 곧 이메일로 보내 드리겠습니다/);
+  assert.match(notice.text, /We will email you new times to choose from shortly/);
+  const info = (await interviews.interviewInfoFor([one.app.id])).get(one.app.id);
+  assert.deepEqual({ offered: info.invite.offered, open: info.invite.offeredOpen }, { offered: 1, open: 0 });
+  assert.deepEqual(interviews.applicantInterviewView('SCREENED', info), { chooseUrl: null, booked: null, manual: null, waitingForTimes: true });
+});
+
+test('an applicant who cancels with no offered time left open is told new times will follow; admissions is asked for them', async () => {
+  const three = await screened(64);
+  const near = await makeSlot(9);
+  await interviews.createInvite(three.app.id, [near.id]); // offered (and booked) while it was still more than 12 hours ahead
+  await holdSlot(near.id, three.app.id, new Date(Date.now() - 86400_000));
+  const before = mails.length;
+  assert.deepEqual(await interviews.cancelBookingByToken(three.token), { ok: true });
+  const sent = mails.slice(before);
+  const applicant = sent.find(m => /Interview booking cancelled/.test(m.subject))!;
+  assert.ok(!applicant.text.includes(`/interview/${three.token}`));
+  assert.match(applicant.text, /Admissions will email you new times to choose from shortly/);
+  const note = sent.find(m => m.to === 'admissions@example.test')!;
+  assert.match(note.text, /None of the times offered to this applicant is open now/);
+  assert.deepEqual(await offeredIds(three.token), [near.id], 'cancelling by themselves keeps their offer');
+});
+
+test('“Also offered to” names other applicants whose live link offers a time; the dialog starts from the link’s open times', async () => {
+  const shared = await makeSlot(24 * 30), solo = await makeSlot(24 * 30 + 1), other = await makeSlot(24 * 30 + 2);
+  const me = await screened(58, programA, [shared, solo]);
+  const rival = await screened(59, programA, [shared, other]);
+  const gone = await screened(60, programA, [shared, solo]);
+  assert.equal((await adminActions.setApplicationStep(gone.app.id, 'NOT_ACCEPTED', (await current(gone.app.id)).updatedAt)).success, true, 'its link is switched off');
+  const times = (offer: any) => new Map<string, any>(offer.times.map((time: any) => [time.id, time]));
+  let mine = await interviews.interviewOfferFor(me.app.id);
+  assert.deepEqual(times(mine).get(shared.id).alsoOfferedTo, [{ applicationId: rival.app.id, name: 'Test59 Student', booked: false }], 'not itself, not a switched-off link');
+  assert.deepEqual(times(mine).get(solo.id).alsoOfferedTo, []);
+  assert.deepEqual([...mine.offeredIds].sort(), [shared.id, solo.id].sort(), 'its offered open times come ticked');
+  assert.deepEqual({ emailed: mine.link.emailed, offered: mine.link.offered, step: mine.step }, { emailed: true, offered: 2, step: 'SCREENED' });
+  // The rival books another time: still listed (they may change to this one), marked as booked.
+  assert.equal((await interviews.bookSlot(rival.token, other.id)).ok, true);
+  mine = await interviews.interviewOfferFor(me.app.id);
+  assert.deepEqual(times(mine).get(shared.id).alsoOfferedTo.map((entry: any) => entry.booked), [true]);
+  assert.ok(!times(mine).has(other.id), 'a booked time cannot be offered');
+  // Through the admin action, as the dialog reads it (dates as ISO strings).
+  const viaAction = await adminActions.getInterviewOffer(me.app.id);
+  assert.equal(viaAction.success, true, JSON.stringify(viaAction));
+  assert.equal(viaAction.offer.times.find((time: any) => time.id === shared.id).startsAt, shared.startsAt.toISOString());
+  // The interviews page: who each open time is offered to.
+  const board = await interviews.getInterviewBoard();
+  assert.deepEqual(board.upcoming.find((slot: any) => slot.id === shared.id).offeredTo.map((entry: any) => entry.name).sort(), ['Test58 Student', 'Test59 Student']);
+  assert.deepEqual(board.upcoming.find((slot: any) => slot.id === other.id).offeredTo, [], 'booked');
+  // A new application's dialog starts with nothing ticked.
+  const fresh = await makeApplicant(61);
+  const freshOffer = await interviews.interviewOfferFor(fresh.id);
+  assert.deepEqual({ link: freshOffer.link, ticked: freshOffer.offeredIds, step: freshOffer.step }, { link: null, ticked: [], step: 'APPLIED' });
+  assert.ok(times(freshOffer).has(shared.id));
+  // "Add times" in the dialog: pool times for any program, their ids back; overlapping or odd entries refused.
+  const date = kstDateKey(new Date(Date.now() + 70 * 86400_000));
+  const added = await adminActions.addInterviewTimes({ date, from: '09:00', to: '10:00', length: 30, gap: 0 });
+  assert.equal(added.success, true, JSON.stringify(added));
+  assert.equal(added.ids.length, 2);
+  assert.deepEqual((await db.interviewSlot.findMany({ where: { id: { in: added.ids } } })).map(slot => slot.programId), [null, null]);
+  assert.match((await adminActions.addInterviewTimes({ date, from: '09:15', to: '10:15', length: 30, gap: 0 })).error, /overlaps an existing time/);
+  assert.equal((await adminActions.addInterviewTimes({ date, from: '11:00', to: '12:00', length: 25, gap: 0 })).success, false);
+  const listed = times(await interviews.interviewOfferFor(fresh.id));
+  assert.ok(added.ids.every((id: string) => listed.has(id)));
+});
+
+test('per-application counts: how many times the link offers and how many can still be booked', async () => {
+  const a = await makeSlot(24 * 40), b = await makeSlot(24 * 40 + 1), elsewhere = await makeSlot(24 * 40 + 2, 30, { programId: programB });
+  const app = await screened(62, programA, [a, b]);
+  const info = async () => (await interviews.interviewInfoFor([app.app.id])).get(app.app.id);
+  const counts = async () => { const invite = (await info()).invite; return { offered: invite.offered, open: invite.offeredOpen }; };
+  assert.deepEqual(await counts(), { offered: 2, open: 2 });
+  // Written past the checks, another program's time counts as offered but never as open (the page would not show it).
+  await interviews.createInvite(app.app.id, [a.id, b.id, elsewhere.id]);
+  assert.deepEqual(await counts(), { offered: 3, open: 2 });
+  // Booked by another applicant it was also offered to.
+  const rival = await screened(63, programA, [a]);
+  assert.equal((await interviews.bookSlot(rival.token, a.id)).ok, true);
+  assert.deepEqual(await counts(), { offered: 3, open: 1 });
+  assert.equal(interviews.applicantInterviewView('SCREENED', await info()).chooseUrl, `/interview/open/${app.app.id}`);
+  // Deleted on the interviews page: it also leaves every link that offered it.
+  assert.equal((await interviewActions.deleteInterviewSlot(b.id)).success, true);
+  assert.deepEqual(await offeredIds(app.token), [a.id, elsewhere.id].sort());
+  assert.deepEqual(await counts(), { offered: 2, open: 0 });
+  // Nothing left to book: the dashboards say new times will follow; the sheet shows the same counts.
+  const view = interviews.applicantInterviewView('SCREENED', await info());
+  assert.deepEqual({ choose: view.chooseUrl, waiting: view.waitingForTimes }, { choose: null, waiting: true });
+  const row = (await sheet.getApplicationsSheetData()).rows.find((r: any) => r.id === app.app.id);
+  assert.deepEqual({ offered: row.interview.offered, open: row.interview.offeredOpen }, { offered: 2, open: 0 });
 });
 
 test('“Started, not submitted” lists drafts without an application for the same program', async () => {

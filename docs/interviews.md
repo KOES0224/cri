@@ -23,13 +23,26 @@ account has no application for that program.
 
 ## Interview flow
 
-1. Add interview times at `/dashboard/interviews` (Korea time; overlapping times are refused).
-2. On an Applied row, **Pass screening & send interview link**: the application moves to Passed screening and the
-   applicant (account, student and parent emails) gets the link. The confirm dialog says how many open times the
-   applicant can choose from, and asks first when there are none. **Copy link** gives the same link for KakaoTalk; a
-   link whose email failed shows "Link made, not emailed".
-3. The applicant picks a time. Bookings need 12 hours' notice; the applicant can change or cancel until 6 hours
-   before. Admissions can cancel at any time from the applications list or the interviews page.
+1. Add interview times to the pool at `/dashboard/interviews` (Korea time; overlapping times are refused). Adding a
+   time offers it to nobody yet.
+2. On an Applied row, **Pass screening & send interview link** opens the **Interview times** dialog
+   (`src/app/dashboard/applications-admin/OfferTimesDialog.tsx`, also used by the full-screen sheet): it lists the
+   bookable open times (not booked, more than 12 hours ahead, for the application's program or any program) by Korea
+   day, and you tick the ones this applicant may choose from (at least one, at most 50; **Add times** in the dialog
+   creates new pool times with the same rules and ticks them). **Email N times to the applicant** moves the
+   application to Passed screening and emails the link with those times listed (account, student and parent emails);
+   **Copy link with N times** does the same without email, for KakaoTalk. No link is made or sent without a time.
+   On a Passed screening row, **Send link** / **Resend link**, **Copy link** and **Change offered times** open the
+   same dialog with the link's offered times that are still open already ticked. The application keeps one link:
+   new times replace the old set on the same address, so earlier emails keep working. A link whose email failed shows
+   "Link made, not emailed"; the row shows "Offered N times · M still open", and in red when none is left.
+   A time may be offered to several applicants (the dialog shows "Also offered to N", the interviews page "Offered to
+   N", with the names on hover): the first booking takes it, and it then disappears from the others' choices.
+3. The applicant sees and books only the offered times that are still open (the server checks it too). Bookings need
+   12 hours' notice; the applicant can change to another offered time or cancel until 6 hours before. When none of the
+   offered times is open any more, the page and the dashboard say admissions will send new times. Admissions can
+   cancel at any time from the applications list or the interviews page; that time is then taken off the applicant's
+   offered times, and the applicant is emailed to choose another (or told new times will follow).
 4. When Google Calendar is configured (`GOOGLE_CALENDAR_CLIENT_ID`, `_SECRET`, `_REFRESH_TOKEN`, optional
    `GOOGLE_CALENDAR_ID`, default the token's primary calendar), each booking becomes an event with the applicant as a
    guest and a Google Meet link, and Google emails the invitation. A time with its own fixed meeting link uses that
@@ -37,9 +50,9 @@ account has no application for that program.
 5. `/api/cron/interviews` (vercel.json, every 15 minutes, `CRON_SECRET`) moves bookings whose end time has passed to
    Interview done and sends one reminder about a day before. The applications page runs the same check when it opens.
 
-A no-show still moves to Interview done; move the applicant back by hand if needed (moving back to Passed screening
-lets them book again). Moving an application to any other step before its booked time frees the time and deletes the
-calendar event without emailing the applicant.
+A no-show still moves to Interview done; move the applicant back by hand if needed (leaving Passed screening switches
+the link off, so after moving back, send times again with Send link). Moving an application to any other step before
+its booked time frees the time and deletes the calendar event without emailing the applicant.
 
 Applications that were already at the old "interview" stage before this feature show as Passed screening. Before
 relying on the applicant-facing wording, list them with `npx tsx scripts/interview-stage-check.ts` (dry run, live
@@ -47,7 +60,8 @@ database) and, if their interviews already happened, move them with `--apply`.
 
 ## Deploying the new tables
 
-This change adds four tables: `InterviewSlot`, `InterviewInvite`, `MarketingConsent` and `MarketingConsentLog`. Every
+This change adds four tables: `InterviewSlot`, `InterviewInvite` (with `slotIds`, the times offered with each link),
+`MarketingConsent` and `MarketingConsentLog`. Every
 Vercel build, PR previews included, runs `prisma db push` on the production database, so:
 
 1. The first build of this branch (its PR preview, minutes after the push) creates all four tables in production.

@@ -23,7 +23,10 @@ function localRange(start: Date, end: Date, zone: string | null, locale: Locale)
   } catch { return null; }
 }
 
-/** `inviteRef` names the link (src/lib/interview-link.ts); the token itself stays in the httpOnly cookie, never on the page. */
+/**
+ * `inviteRef` names the link (src/lib/interview-link.ts); the token itself stays in the httpOnly cookie, never on the
+ * page. `slots` are the times admissions offered with this link that can still be booked (the booked one excluded).
+ */
 export default function InterviewPicker({ inviteRef, locale, firstName, programTitle, booking, slots }: { inviteRef: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
   const t = getDictionary(locale).interview;
   const router = useRouter();
@@ -70,7 +73,8 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
       const result = await bookInterviewTime(inviteRef, selected, zone);
       if (!result.ok) {
         setError(t.errors[result.code] ?? t.errors.failed);
-        if (result.code === "slotTaken") router.refresh();
+        // The list changed under the applicant (someone booked that time, or admissions changed the offer): reload it.
+        if (result.code === "slotTaken" || result.code === "notOffered") router.refresh();
         return;
       }
       setFlash(result.changed ? t.moved : t.booked);
@@ -128,13 +132,25 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
     </>;
   }
 
+  // None of the offered times can be booked any more (booked by others, too close, or withdrawn): new ones will follow.
+  if (!changing && slots.length === 0) {
+    return <>
+      <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{t.noTimesTitle}</h1>
+      {flashBox}
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <p className="text-slate-700">{t.noTimesBody}</p>
+        {errorBox}
+      </section>
+    </>;
+  }
+
   return <>
     <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{changing ? t.change : t.title}</h1>
     {!changing && <p className="mt-2 text-slate-600">{t.intro(firstName, programTitle)}</p>}
     {flashBox}
     <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
       <p className="text-sm text-slate-600">{t.timesInKorea}{zone && <span className="block text-slate-500">{t.localNote(zone)}</span>}</p>
-      {slots.length === 0 ? <p className="mt-6 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noSlots}</p> : (
+      {slots.length === 0 ? <p className="mt-6 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noOtherTimes}</p> : (
         <fieldset className="mt-6 space-y-6">
           <legend className="sr-only">{t.pick}</legend>
           {days.map(([key, day]) => (

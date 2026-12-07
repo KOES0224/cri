@@ -3,11 +3,12 @@ import type { PipelineStep } from "@/lib/application-pipeline";
 import { formatKstDayEn, formatSlotEn, kstParts } from "@/lib/interview-slots";
 
 /** Serializable interview state for an applicant view (built by applicantInterviewView in src/lib/interviews.ts). */
-export type InterviewNoticeData = { chooseUrl: string | null; booked: { startsAt: string; endsAt: string; meetingLink: string | null; changeUrl: string | null; ended: boolean } | null; manual: { date: string; over: boolean } | null } | null;
+export type InterviewNoticeData = { chooseUrl: string | null; booked: { startsAt: string; endsAt: string; meetingLink: string | null; changeUrl: string | null; ended: boolean } | null; manual: { date: string; over: boolean } | null; waitingForTimes: boolean } | null;
 
 /**
  * The interview part of an application as the applicant (or the guardian who applied) sees it. No internal labels:
- * at the interview step a "Choose your interview time" button or the booked time with its meeting link; afterwards,
+ * at the interview step a "Choose your interview time" button (only while one of the times admissions offered can still
+ * be booked; otherwise a calm line that new times will follow) or the booked time with its meeting link; afterwards,
  * "Interview completed — we will let you know the result." Other steps render nothing here.
  * Without a link (screened before the scheduling links, or moved by hand) it promises nothing it cannot keep: the date
  * admissions set, if any, and that admissions will be in touch.
@@ -40,6 +41,6 @@ export default function InterviewNotice({ step, interview, compact = false }: { 
     <p className="flex items-start gap-2"><CalendarClock className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />Your application passed the first review. The next step is a short online interview.</p>
     {interview?.chooseUrl
       ? <a href={interview.chooseUrl} className={`ml-6 mt-2 inline-flex items-center rounded-lg bg-blue-700 font-semibold text-white hover:bg-blue-800 ${compact ? "px-3 py-1.5 text-xs" : "px-4 py-2 text-sm"}`}>Choose your interview time</a>
-      : <p className="mt-1 pl-6 text-blue-900/80">Admissions will contact you about the interview.</p>}
+      : <p className="mt-1 pl-6 text-blue-900/80">{interview?.waitingForTimes ? "The interview times we offered can no longer be booked. Admissions will email you new times soon." : "Admissions will contact you about the interview."}</p>}
   </div>;
 }
