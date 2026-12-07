@@ -118,7 +118,12 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
     setBusy(action); setError("");
     try {
       const result = await onSubmit(action, chosen);
-      if (!result.ok) { setError(result.error); return; }
+      if (!result.ok) {
+        setError(result.error);
+        // The step may have moved and a link been made even though the email failed: show the link as it now is.
+        void getInterviewOffer(applicationId).then(fresh => { if (fresh.success) setData(fresh.offer); }).catch(() => {});
+        return;
+      }
       if (action === "copy" && result.url) {
         let copied = false;
         try { await navigator.clipboard.writeText(result.url); copied = true; } catch {}
