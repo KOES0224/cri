@@ -3,6 +3,7 @@
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { forgetMarketingConsent } from "@/lib/marketing-consent";
 
 export async function getUsers() {
   await requireAdmin();
@@ -53,9 +54,12 @@ export async function deleteUser(userId: string) {
   const admin = await requireAdmin();
   if (admin.id === userId) return { success: false, error: "You cannot delete your own administrator account." };
   try {
-    await prisma.user.delete({
+    const deleted = await prisma.user.delete({
       where: { id: userId },
+      select: { email: true },
     });
+    // The address's advertising consent and its log go with the account (rows linked to it cascade already).
+    await forgetMarketingConsent(deleted.email);
     revalidatePath("/dashboard/users");
     return { success: true };
   } catch (error) {

@@ -1,12 +1,14 @@
 "use client";
 import { useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowRight, Award } from "lucide-react";
+import { ArrowRight, Award, Lock } from "lucide-react";
 import Link from "@/i18n/link";
 import { format } from "date-fns";
 import Image from "next/image";
 import EditorialCover from "@/components/EditorialCover";
 import { useT } from "@/i18n/client";
+import { isMembersOnlyPost } from "@/lib/members-only";
+import { blogCategorySlug } from "@/lib/blog-categories";
 
 type Post = {
   id: string;
@@ -22,6 +24,15 @@ type Post = {
 
 const PAGE_SIZE = 12;
 
+/** Lock badge on members-only posts (src/lib/members-only.ts): signed-out readers see the first paragraph only. */
+function MembersBadge({ label, className = "" }: { label: string; className?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full bg-gray-900/85 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm backdrop-blur-sm ${className}`}>
+      <Lock className="h-3 w-3" aria-hidden="true" /> {label}
+    </span>
+  );
+}
+
 function Cover({ post, label, sizes, priority = false }: { post: Post; label: string; sizes: string; priority?: boolean }) {
   return post.imageUrl ? (
     <Image src={post.imageUrl} alt="" fill sizes={sizes} priority={priority} className="object-cover group-hover:scale-105 transition-transform duration-500" />
@@ -30,11 +41,16 @@ function Cover({ post, label, sizes, priority = false }: { post: Post; label: st
   );
 }
 
-export default function BlogClientPage({ posts }: { posts: Post[] }) {
-  const t = useT().t.blog;
+export default function BlogClientPage({ posts, initialCategory }: { posts: Post[]; initialCategory?: string }) {
+  const { t: dictionary } = useT();
+  const t = dictionary.blog;
+  const membersLabel = dictionary.member.badge;
   const label = (category: string) => t.categories[category] ?? category;
   const postDate = (post: Post) => format(new Date(post.publishedAt ?? post.createdAt), t.dateFormat);
-  const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  // /blog?category=<slug> (resolved on the server) opens on that category when it has published posts.
+  const [selectedCategory, setSelectedCategory] = useState<string>(() =>
+    initialCategory && posts.some((p) => p.publishedAt !== null && p.category === initialCategory) ? initialCategory : "All",
+  );
   const [visible, setVisible] = useState(PAGE_SIZE);
 
   const publishedPosts = posts.filter((p) => p.publishedAt !== null);
@@ -52,6 +68,13 @@ export default function BlogClientPage({ posts }: { posts: Post[] }) {
   const choose = (category: string) => {
     setSelectedCategory(category);
     setVisible(PAGE_SIZE);
+    // Keep the address shareable: /blog?category=research-ideas.
+    try {
+      const url = new URL(window.location.href);
+      if (category === "All") url.searchParams.delete("category");
+      else url.searchParams.set("category", blogCategorySlug(category));
+      window.history.replaceState(window.history.state, "", url);
+    } catch {}
   };
 
   return (
@@ -98,7 +121,10 @@ export default function BlogClientPage({ posts }: { posts: Post[] }) {
                   <Cover post={featured} label={label(featured.category)} sizes="(max-width: 768px) 100vw, 640px" priority />
                 </div>
                 <div className="p-8 md:p-12 flex flex-col justify-center">
-                  <p className="text-xs font-bold uppercase tracking-widest text-blue-600 mb-4">{t.latest} · {label(featured.category)}</p>
+                  <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs font-bold uppercase tracking-widest text-blue-600 mb-4">
+                    <span>{t.latest} · {label(featured.category)}</span>
+                    {isMembersOnlyPost(featured) && <MembersBadge label={membersLabel} className="normal-case tracking-normal" />}
+                  </p>
                   <h2 className="text-3xl md:text-4xl font-black tracking-tight text-gray-900 leading-tight mb-4">{featured.title}</h2>
                   {featured.excerpt && <p className="text-gray-600 text-lg leading-relaxed mb-6 line-clamp-3">{featured.excerpt}</p>}
                   <div className="flex items-center justify-between text-sm">
@@ -128,6 +154,7 @@ export default function BlogClientPage({ posts }: { posts: Post[] }) {
                           <span className="bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-gray-800 shadow-sm">{label(post.category)}</span>
                         </div>
                       )}
+                      {isMembersOnlyPost(post) && <MembersBadge label={membersLabel} className="absolute top-4 right-4" />}
                     </div>
                     <div className="p-7 flex-1 flex flex-col">
                       <p className="text-sm font-bold text-gray-400 mb-3">{postDate(post)}</p>
@@ -169,6 +196,11 @@ export default function BlogClientPage({ posts }: { posts: Post[] }) {
                           <Link href={`/blog/${post.slug || post.id}`} className="text-gray-700 hover:text-blue-700 hover:underline underline-offset-4 leading-snug">
                             {post.title}
                           </Link>
+                          {isMembersOnlyPost(post) && (
+                            <span className="ml-2 inline-flex items-center gap-1 align-middle text-[11px] font-bold text-gray-500">
+                              <Lock className="h-3 w-3" aria-hidden="true" /> {membersLabel}
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>

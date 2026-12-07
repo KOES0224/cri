@@ -1,10 +1,11 @@
-import { GraduationCap, ArrowRight, Award } from "lucide-react";
+import { GraduationCap, ArrowRight, Award, Lock } from "lucide-react";
 import Image from "next/image";
 import Link from "@/i18n/link";
 import type { Metadata } from "next";
 import { pageMetadata } from "@/lib/seo";
 import { getSuccessStoryCards } from "@/lib/public-data";
 import { getDictionary, getLocale } from "@/i18n";
+import { isMembersOnlyStory } from "@/lib/members-only";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = getDictionary(await getLocale()).success;
@@ -13,7 +14,10 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function SuccessPage() {
   const stories = await getSuccessStoryCards();
-  const t = getDictionary(await getLocale()).success;
+  const dictionary = getDictionary(await getLocale());
+  const t = dictionary.success;
+  // Full stories are for signed-in members (src/lib/members-only.ts); the cards stay public as the teaser.
+  const membersOnly = isMembersOnlyStory();
 
   return (
     <div className="bg-[#FAFAFA] min-h-screen pt-32 pb-32">
@@ -38,6 +42,11 @@ export default async function SuccessPage() {
                     <div className="absolute inset-0 bg-gradient-to-br from-blue-600 to-indigo-800 flex items-center justify-center" aria-hidden="true">
                       <Award className="w-14 h-14 text-white/80" strokeWidth={1.5} />
                     </div>
+                  )}
+                  {membersOnly && (
+                    <span className="absolute top-4 right-4 inline-flex items-center gap-1 rounded-full bg-gray-900/85 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm backdrop-blur-sm">
+                      <Lock className="h-3 w-3" aria-hidden="true" /> {dictionary.member.badge}
+                    </span>
                   )}
                 </div>
                 <div className="p-7 flex-1 flex flex-col">

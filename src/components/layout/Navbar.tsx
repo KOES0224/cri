@@ -3,12 +3,29 @@
 import Link from "@/i18n/link";
 import { useSession, signOut } from "next-auth/react";
 import { Menu, X, ArrowRight, UserCircle } from "lucide-react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
 import { getGlobalUnreadCount } from "@/app/actions/messages";
 import { useT } from "@/i18n/client";
 import LanguageToggle from "./LanguageToggle";
 import WebinarBanner from "./WebinarBanner";
+
+/** Pages a sign-in should not return to: the home page (the dashboard is more useful) and the account flow itself. */
+const NO_RETURN = /^\/(?:ko\/?)?$|^\/(?:auth|onboarding|unsubscribe)(?:\/|$)/;
+
+/**
+ * Sign-in comes back to the page it was opened from (e.g. a members-only article). Read from the address bar, so /ko
+ * pages keep their prefix; the server render (and hydration) use the plain link. Client navigation re-renders the
+ * navbar through usePathname, which reads the address again.
+ */
+function subscribeToHistory(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+function signInHereHref() {
+  const { pathname, search } = window.location;
+  return NO_RETURN.test(pathname) ? "/auth/login" : `/auth/login?callbackUrl=${encodeURIComponent(`${pathname}${search}`)}`;
+}
 
 export default function Navbar({ bannerVisible = false }: { bannerVisible?: boolean }) {
   const { data: session } = useSession();
@@ -18,6 +35,7 @@ export default function Navbar({ bannerVisible = false }: { bannerVisible?: bool
   const [globalUnread, setGlobalUnread] = useState(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const pathname = usePathname();
+  const signInHref = useSyncExternalStore(subscribeToHistory, signInHereHref, () => "/auth/login");
   
   useEffect(() => { setIsOpen(false); }, [pathname]);
   useEffect(() => {
@@ -112,7 +130,7 @@ export default function Navbar({ bannerVisible = false }: { bannerVisible?: bool
               </div>
             ) : (
               <div className="flex items-center space-x-4">
-                <Link href="/auth/login" className={`text-sm font-semibold transition-colors ${navTextClass}`}>
+                <Link href={signInHref} className={`text-sm font-semibold transition-colors ${navTextClass}`}>
                   {t.nav.signIn}
                 </Link>
                 <Link
@@ -166,7 +184,7 @@ export default function Navbar({ bannerVisible = false }: { bannerVisible?: bool
                 <Link href="/research#open-programs" className="flex items-center justify-center p-3 text-sm font-semibold text-white bg-black rounded-xl">
                   {t.nav.applyNow}
                 </Link>
-                <Link href="/auth/login" className="flex items-center justify-center p-3 text-sm font-semibold text-gray-800 border border-gray-200 rounded-xl hover:bg-gray-50">
+                <Link href={signInHref} className="flex items-center justify-center p-3 text-sm font-semibold text-gray-800 border border-gray-200 rounded-xl hover:bg-gray-50">
                   {t.nav.signInPortal}
                 </Link>
               </>

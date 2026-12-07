@@ -2,6 +2,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import ProfileForm from "./ProfileForm";
+import MarketingConsentSection from "./MarketingConsentSection";
+import { consentRowsByEmail } from "@/lib/marketing-consent";
 import StudentLayout from "../_components/StudentLayout";
 import ParentLayout from "../_components/ParentLayout";
 import AdminLayout from "../_components/AdminLayout";
@@ -23,6 +25,8 @@ export default async function ProfilePage() {
   if (!user) redirect("/auth/login");
 
   const isGoogle = user.accounts.some(acc => acc.provider === "google");
+  // Optional advertising consent ("광고성 정보 수신"), for members; staff accounts do not get advertising.
+  const consentRows = role === "ADMIN" ? [] : ((await consentRowsByEmail([user.email])).get(user.email.trim().toLowerCase()) ?? []);
 
   const FormComponent = (
     <>
@@ -36,6 +40,12 @@ export default async function ProfilePage() {
         </div>
       )}
       <ProfileForm user={{ name: user.name || "", email: user.email, isGoogle }} />
+      {role !== "ADMIN" && (
+        <MarketingConsentSection
+          role={role}
+          rows={consentRows.map(row => ({ channel: row.channel, status: row.status, grantedAt: row.grantedAt?.toISOString() ?? null, withdrawnAt: row.withdrawnAt?.toISOString() ?? null }))}
+        />
+      )}
     </>
   );
 
