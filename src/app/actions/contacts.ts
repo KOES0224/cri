@@ -7,7 +7,8 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { fullName, splitEmails, validEmail } from "@/lib/contacts";
-import { contactWhere, parseContactFilters, type ContactFilters } from "@/lib/contact-query";
+import { contactWhere, filtersToQuery, parseContactFilters, type ContactFilters } from "@/lib/contact-query";
+import { advertisableEmails, withdrawnEmails } from "@/lib/marketing-consent";
 
 async function admin() {
   const session = await getServerSession(authOptions);
@@ -70,52 +71,95 @@ export async function unlinkHousehold(id: string) {
 
 export type Recipient = { contactId: string; email: string; firstName: string; lastName: string };
 const RECIPIENTS = ["STUDENT", "PARENT", "BOTH"] as const;
+type RecipientKind = (typeof RECIPIENTS)[number];
+/**
+ * ADS: advertising (광고) — only addresses that agreed to advertising email (src/lib/marketing-consent.ts).
+ * INFO: service information, or advertising to customers within 6 months after their program ended, for the same kind
+ * of program (정보통신망법 제50조①1호). Addresses that withdrew advertising email are left out of both.
+ */
+const PURPOSES = ["ADS", "INFO"] as const;
+type Purpose = (typeof PURPOSES)[number];
 
 function resendClient() {
   const key = process.env.RESEND_API_KEY;
   return key ? new Resend(key) : null;
 }
 
-/** Creates an empty Resend audience for the filtered contacts and returns the de-duplicated recipients to push. */
-export async function startAudienceSync(input: { filters: Record<string, string>; recipient: string; name: string }) {
-  const actor = await admin();
-  const resend = resendClient();
-  if (!resend) return { error: "RESEND_API_KEY is not set on the server, so audiences cannot be created." };
-  const recipient = (RECIPIENTS as readonly string[]).includes(input.recipient) ? input.recipient as (typeof RECIPIENTS)[number] : "STUDENT";
-  const name = String(input.name || "").trim().slice(0, 120) || `CRI customers ${new Date().toISOString().slice(0, 10)}`;
-  const filters: ContactFilters = parseContactFilters(input.filters || {});
+/** The de-duplicated people an audience may contain, always computed here from the stored filters, never taken from the browser. */
+async function audienceRecipients(filters: ContactFilters, recipient: RecipientKind, purpose: Purpose): Promise<Recipient[]> {
   const where = await contactWhere(filters);
   const contacts = await prisma.contact.findMany({ where: { AND: [where, { emailOptOutAt: null, emailBouncedAt: null }] }, select: { id: true, email: true, firstName: true, lastName: true, parentEmail: true, parentName: true }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }] });
   const seen = new Set<string>();
-  const recipients: Recipient[] = [];
+  const candidates: Recipient[] = [];
   for (const c of contacts) {
-    if (recipient !== "PARENT" && validEmail(c.email) && !seen.has(c.email)) { seen.add(c.email); recipients.push({ contactId: c.id, email: c.email, firstName: c.firstName, lastName: c.lastName }); }
+    const own = c.email.trim().toLowerCase();
+    if (recipient !== "PARENT" && validEmail(own) && !seen.has(own)) { seen.add(own); candidates.push({ contactId: c.id, email: own, firstName: c.firstName, lastName: c.lastName }); }
     if (recipient !== "STUDENT") {
-      const parent = splitEmails(c.parentEmail).primary;
-      if (parent && !seen.has(parent)) { seen.add(parent); recipients.push({ contactId: c.id, email: parent, firstName: c.parentName || `Parent of ${fullName(c.firstName, c.lastName)}`, lastName: "" }); }
+      const parent = splitEmails(c.parentEmail).primary?.trim().toLowerCase();
+      if (parent && !seen.has(parent)) { seen.add(parent); candidates.push({ contactId: c.id, email: parent, firstName: c.parentName || `Parent of ${fullName(c.firstName, c.lastName)}`, lastName: "" }); }
     }
   }
-  if (!recipients.length) return { error: "No mailable people match these filters (opted-out and bounced addresses are excluded)." };
+  const emails = candidates.map((r) => r.email);
+  const withdrawn = await withdrawnEmails(emails);
+  const allowed = purpose === "ADS" ? await advertisableEmails(emails) : null;
+  return candidates.filter((r) => !withdrawn.has(r.email) && (!allowed || allowed.has(r.email)));
+}
+
+function storedAudience(sync: { filters: unknown; recipient: string }) {
+  const stored = (sync.filters && typeof sync.filters === "object" ? sync.filters : {}) as Record<string, string>;
+  const { purpose, ...filters } = stored;
+  return {
+    filters: parseContactFilters(filters),
+    recipient: ((RECIPIENTS as readonly string[]).includes(sync.recipient) ? sync.recipient : "STUDENT") as RecipientKind,
+    purpose: (purpose === "INFO" ? "INFO" : "ADS") as Purpose,
+  };
+}
+
+/** Creates an empty Resend audience for the filtered contacts and returns the de-duplicated recipients to push. */
+export async function startAudienceSync(input: { filters: Record<string, string>; recipient: string; name: string; purpose?: string }) {
+  const actor = await admin();
+  const resend = resendClient();
+  if (!resend) return { error: "RESEND_API_KEY is not set on the server, so audiences cannot be created." };
+  const recipient = (RECIPIENTS as readonly string[]).includes(input.recipient) ? input.recipient as RecipientKind : "STUDENT";
+  const purpose: Purpose = (PURPOSES as readonly string[]).includes(input.purpose ?? "") ? input.purpose as Purpose : "ADS";
+  const name = String(input.name || "").trim().slice(0, 120) || `CRI customers ${new Date().toISOString().slice(0, 10)}`;
+  const filters: ContactFilters = parseContactFilters(input.filters || {});
+  const recipients = await audienceRecipients(filters, recipient, purpose);
+  if (!recipients.length) return { error: purpose === "ADS"
+    ? "Nobody matching these filters has agreed to advertising email. Opted-out, bounced and withdrawn addresses are excluded too."
+    : "No mailable people match these filters (opted-out, bounced and withdrawn addresses are excluded)." };
   const created = await resend.audiences.create({ name });
   if (created.error || !created.data?.id) return { error: `Resend refused to create the audience: ${created.error?.message ?? "unknown error"}` };
-  const log = await prisma.contactAudienceSync.create({ data: { name, recipient, filters, audienceId: created.data.id, total: recipients.length, createdBy: actor.name } });
+  const log = await prisma.contactAudienceSync.create({ data: { name, recipient, filters: { ...filtersToQuery(filters), purpose }, audienceId: created.data.id, total: recipients.length, createdBy: actor.name } });
   return { syncId: log.id, audienceId: created.data.id, recipients };
 }
 
-/** Adds a small batch of recipients to the audience; the browser loops over batches so no request runs long. */
-export async function pushAudienceBatch(syncId: string, audienceId: string, batch: Recipient[]) {
+/**
+ * Adds a small batch of recipients to the audience; the browser loops over batches so no request runs long. Each address
+ * must still belong to the audience as computed on the server. Contacts are created without touching Resend's own
+ * unsubscribe flag, so someone who unsubscribed there stays unsubscribed.
+ */
+export async function pushAudienceBatch(syncId: string, batch: Recipient[]) {
   await admin();
   const resend = resendClient();
   if (!resend) return { error: "RESEND_API_KEY is not set." };
-  let added = 0; const failed: string[] = [];
-  for (const r of batch.slice(0, 10)) {
-    if (!validEmail(r.email)) { failed.push(`${r.email}: invalid`); continue; }
-    const res = await resend.contacts.create({ audienceId, email: r.email, firstName: r.firstName?.slice(0, 50) || undefined, lastName: r.lastName?.slice(0, 50) || undefined, unsubscribed: false });
-    if (res.error && !/already exists/i.test(res.error.message)) failed.push(`${r.email}: ${res.error.message}`); else added++;
+  const sync = await prisma.contactAudienceSync.findUnique({ where: { id: String(syncId) } });
+  if (!sync?.audienceId || !(RECIPIENTS as readonly string[]).includes(sync.recipient)) return { error: "Unknown audience." };
+  const stored = storedAudience(sync);
+  const allowed = new Map((await audienceRecipients(stored.filters, stored.recipient, stored.purpose)).map((r) => [r.email, r]));
+  let added = 0, existing = 0; const failed: string[] = [];
+  for (const item of (Array.isArray(batch) ? batch : []).slice(0, 10)) {
+    const email = String(item?.email ?? "").trim().toLowerCase();
+    const r = allowed.get(email);
+    if (!r) { failed.push(`${email.slice(0, 80)}: not in this audience any more`); continue; }
+    const res = await resend.contacts.create({ audienceId: sync.audienceId, email: r.email, firstName: r.firstName?.slice(0, 50) || undefined, lastName: r.lastName?.slice(0, 50) || undefined });
+    if (!res.error) added++;
+    else if (/already exists/i.test(res.error.message)) existing++;
+    else failed.push(`${r.email}: ${res.error.message}`);
     await new Promise(resolve => setTimeout(resolve, 550)); // Resend allows ~2 requests per second
   }
-  await prisma.contactAudienceSync.update({ where: { id: syncId }, data: { added: { increment: added }, failed: { increment: failed.length } } });
-  return { added, failed };
+  await prisma.contactAudienceSync.update({ where: { id: sync.id }, data: { added: { increment: added + existing }, failed: { increment: failed.length } } });
+  return { added, existing, failed };
 }
 
 export async function finishAudienceSync(syncId: string, status: "DONE" | "FAILED") {

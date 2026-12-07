@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sendMetaEvent } from "@/lib/meta/capi";
+import { recordMarketingConsent } from "@/lib/marketing-consent";
 
 // Error responses are plain-text stable codes (unauthorized | role | server) mapped to `auth.onboarding.errors` in src/i18n.
 function generateStudentCode() {
@@ -18,6 +19,10 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const { role } = body;
+    // Optional advertising consents from the onboarding form; anything but true counts as not ticked.
+    const marketingUse = body?.marketingUse === true;
+    const marketingEmail = body?.marketingEmail === true;
+    const locale = body?.locale === "ko" ? "ko" : body?.locale === "en" ? "en" : null;
 
     if (role !== "STUDENT" && role !== "PARENT") {
       return new NextResponse("role", { status: 400 });
@@ -44,6 +49,9 @@ export async function POST(request: Request) {
         studentCode,
       },
     });
+
+    // Ticked → agreed; unticked → "declined" only if nothing was recorded before. Never fails onboarding.
+    await recordMarketingConsent({ email: user.email, userId: user.id, choices: { MARKETING_USE: marketingUse, EMAIL: marketingEmail }, source: "ONBOARDING", locale });
 
     // Google sign-ups complete registration here; the browser fires the same event id.
     const [firstName, ...rest] = (user.name || "").split(/\s+/);

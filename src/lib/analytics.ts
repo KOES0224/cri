@@ -23,7 +23,9 @@ export type FunnelEvent =
   | 'contact_submitted'     // contact form sent
   | 'sign_up'               // account created
   | 'webinar_registered'   // webinar sign-up sent
-  | 'webinar_kakao_click';  // opened the KakaoTalk channel to sign up there
+  | 'webinar_kakao_click'   // opened the KakaoTalk channel to sign up there
+  | 'members_gate_view'     // a signed-out reader reached the sign-up box of a members-only article (content)
+  | 'members_gate_click';   // pressed sign up / log in / Google in that box (content, method)
 
 // Only keys listed in FUNNEL_PARAMS (src/lib/gtm.ts), so the dataLayer reset always covers every parameter.
 type Params = Partial<Record<FunnelParam, string | number | boolean | undefined>>;

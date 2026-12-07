@@ -1,6 +1,6 @@
 "use client";
 
-import { safeCallbackUrl } from "@/lib/auth-input";
+import { authHref, isArticleCallback, safeCallbackUrl } from "@/lib/auth-input";
 import { signIn } from "next-auth/react";
 import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -37,6 +37,8 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  // Came from the sign-up box of a members-only article: reading copy instead of the applicant copy.
+  const reading = isArticleCallback(callbackUrl);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -66,7 +68,9 @@ function LoginForm() {
   }
 
   const handleOAuthSignIn = (provider: string) => {
-    signIn(provider, { callbackUrl });
+    // Through onboarding, as on the sign-up page: a first-time Google user chooses a role, sees the optional consent
+    // boxes and is counted as a sign-up; returning users are sent straight on to callbackUrl.
+    signIn(provider, { callbackUrl: `/onboarding?callbackUrl=${encodeURIComponent(callbackUrl)}` });
   };
 
   return (
@@ -80,10 +84,10 @@ function LoginForm() {
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <h1 className="mt-6 text-center text-3xl font-extrabold text-gray-900 tracking-tight">
-          {t.auth.login.title}
+          {reading ? t.member.auth.loginTitle : t.auth.login.title}
         </h1>
         <p className="mt-2 text-center text-sm text-gray-600">
-          {t.auth.login.subtitle}
+          {reading ? t.member.auth.loginSubtitle : t.auth.login.subtitle}
         </p>
       </div>
 
@@ -94,7 +98,7 @@ function LoginForm() {
             <ErrorAlert />
           </Suspense>
 
-          <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>
+          {!reading && <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>}
           <form aria-busy={loading} className="space-y-6" onSubmit={onSubmit}>
             <div>
               <label htmlFor="email" className="block text-sm font-medium text-gray-700">{t.auth.email}</label>
@@ -134,7 +138,7 @@ function LoginForm() {
               </div>
             </div>
 
-            <Link href="/auth/recovery" className="block text-sm text-blue-700 underline">{t.auth.login.forgot}</Link>
+            <Link href={authHref("/auth/recovery", callbackUrl)} className="block text-sm text-blue-700 underline">{t.auth.login.forgot}</Link>
             {error && (
               <div role="alert" className="text-sm font-medium text-red-600">
                 {error}
@@ -171,7 +175,7 @@ function LoginForm() {
           <div className="mt-6 text-center text-sm text-gray-600">
              {t.auth.login.noAccount}{" "}
              <Link
-               href={callbackUrl !== "/dashboard" ? `/auth/register?callbackUrl=${encodeURIComponent(callbackUrl)}` : "/auth/register"}
+               href={authHref("/auth/register", callbackUrl)}
                className="font-medium text-black hover:underline"
              >
                {t.auth.login.signUp}

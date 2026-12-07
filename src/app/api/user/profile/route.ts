@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import * as z from "zod";
+import { validNewPassword } from "@/lib/password-policy";
 
 export async function PUT(req: Request) {
   try {
@@ -16,7 +17,8 @@ export async function PUT(req: Request) {
 
     const profileSchema = z.object({
       name: z.string().min(2, "Name must be at least 2 characters").optional().or(z.literal("")),
-      password: z.string().min(6, "Password must be at least 6 characters").optional().or(z.literal("")),
+      // Same rule as sign-up (src/lib/password-policy.ts): at least PASSWORD_MIN_LENGTH characters, at most 72 bytes.
+      password: z.string().refine(validNewPassword, "password").optional().or(z.literal("")),
     });
 
     const parsed = profileSchema.safeParse(body);

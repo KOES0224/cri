@@ -6,6 +6,7 @@ import { allowRequest } from "@/lib/request-limit";
 import { validNewPassword } from "@/lib/password-policy";
 import * as z from "zod";
 import { sendMetaEvent } from "@/lib/meta/capi";
+import { recordMarketingConsent } from "@/lib/marketing-consent";
 
 /**
  * Error responses are plain-text stable codes (not sentences) so the client can show them in the visitor's language.
@@ -24,6 +25,10 @@ export async function POST(request: Request) {
       email: z.string().trim().toLowerCase().email("email").max(254, "email"),
       password: z.string().refine(validNewPassword, "password"),
       role: z.enum(["STUDENT", "PARENT"], { message: "role" }),
+      // Optional advertising consents (unticked by default on the form). Anything but true counts as not ticked.
+      marketingUse: z.unknown().optional().transform((value) => value === true),
+      marketingEmail: z.unknown().optional().transform((value) => value === true),
+      locale: z.unknown().optional().transform((value) => (value === "ko" ? "ko" : value === "en" ? "en" : null)),
     });
 
     const parsed = registerSchema.safeParse(body);
@@ -33,7 +38,7 @@ export async function POST(request: Request) {
       return new NextResponse(parsed.error.issues[0]?.message || "form", { status: 400 });
     }
 
-    const { name, email, password, role } = parsed.data;
+    const { name, email, password, role, marketingUse, marketingEmail, locale } = parsed.data;
 
     if (!await allowRequest("register", email, 5, 900)) return new NextResponse("rate", { status: 429 });
     const existingUser = await prisma.user.findUnique({
@@ -72,6 +77,8 @@ export async function POST(request: Request) {
       },
     });
     await linkContactToUserBestEffort(user.email, user.id, user.role);
+    // Ticked → agreed; unticked → "declined" only if nothing was recorded before. Never fails the sign-up.
+    await recordMarketingConsent({ email: user.email, userId: user.id, choices: { MARKETING_USE: marketingUse, EMAIL: marketingEmail }, source: "SIGNUP_FORM", locale });
 
     const [firstName, ...rest] = name.split(/\s+/);
     const { data: tracking } = await sendMetaEvent({ name: "CompleteRegistration", eventId: user.id, person: { email, firstName, lastName: rest.join(" "), externalId: user.id }, data: { content_name: role.toLowerCase(), status: true } });

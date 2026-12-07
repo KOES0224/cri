@@ -4,7 +4,7 @@ import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "@/i18n/link";
 import { ArrowLeft, Eye, EyeOff } from "lucide-react";
-import { safeCallbackUrl } from "@/lib/auth-input";
+import { articleContent, authHref, isArticleCallback, safeCallbackUrl } from "@/lib/auth-input";
 import { applicantRoleFromParam } from "@/lib/applicant";
 import { PASSWORD_MIN_LENGTH } from "@/lib/password-policy";
 import { signIn } from "next-auth/react";
@@ -12,6 +12,7 @@ import { trackEvent } from "@/lib/analytics";
 import { useT } from "@/i18n/client";
 import { metaTrack } from "@/lib/meta/pixel";
 import type { Dictionary } from "@/i18n/config";
+import MarketingConsentFields, { NO_MARKETING, TermsNote, type MarketingChoices } from "../MarketingConsentFields";
 
 /** Maps the stable codes returned by /api/auth/register to the visitor's language; unknown codes fall back to the raw text. */
 function registerErrorMessage(code: string, t: Dictionary): string {
@@ -54,14 +55,18 @@ function ErrorAlert() {
 function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { t } = useT();
+  const { t, locale } = useT();
   const callbackUrl = safeCallbackUrl(searchParams.get("callbackUrl"));
   const [error, setError] = useState<string | null>(null);
+  // Optional advertising consents: unticked until the person ticks them; the account never depends on them.
+  const [marketing, setMarketing] = useState<MarketingChoices>(NO_MARKETING);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   // Preselected by the application start page (?role=PARENT) so parents are not registered as students by default.
   const [role, setRole] = useState<"STUDENT" | "PARENT">(() => applicantRoleFromParam(searchParams.get("role")));
   const applying = callbackUrl.startsWith("/apply");
+  // Came from the sign-up box of a members-only article: reading copy, and the sign-up is credited to that article.
+  const reading = !applying && isArticleCallback(callbackUrl);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -77,7 +82,7 @@ function RegisterForm() {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, role }),
+        body: JSON.stringify({ name, email, password, role, marketingUse: marketing.marketingUse, marketingEmail: marketing.marketingEmail, locale }),
       });
 
       if (!res.ok) {
@@ -87,7 +92,7 @@ function RegisterForm() {
         return;
       }
 
-      trackEvent("sign_up", { role, method: "credentials" });
+      trackEvent("sign_up", { role, method: "credentials", content: articleContent(callbackUrl) });
       const created = await res.json().catch(() => ({}));
       if (created.eventId) metaTrack("CompleteRegistration", created.tracking || { content_name: role.toLowerCase() }, created.eventId);
       // Auto login after successful registration
@@ -126,10 +131,10 @@ function RegisterForm() {
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <h1 className="mt-6 text-center text-3xl font-extrabold text-gray-900 tracking-tight">
-          {applying ? t.auth.register.titleApplying : t.auth.register.title}
+          {applying ? t.auth.register.titleApplying : reading ? t.member.auth.registerTitle : t.auth.register.title}
         </h1>
         <p className="mt-2 text-center text-sm text-gray-600">
-          {applying ? t.auth.register.subtitleApplying : t.auth.register.subtitle}
+          {applying ? t.auth.register.subtitleApplying : reading ? t.member.auth.registerSubtitle : t.auth.register.subtitle}
         </p>
       </div>
 
@@ -140,7 +145,7 @@ function RegisterForm() {
             <ErrorAlert />
           </Suspense>
 
-          {!applying && <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>}
+          {!applying && !reading && <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>}
           <form aria-busy={loading} className="space-y-6" onSubmit={onSubmit}>
             <div>
               <label className="block text-sm font-medium text-gray-700">{t.auth.register.roleLabel}</label>
@@ -217,6 +222,7 @@ function RegisterForm() {
             </div>
 
             <p id="password-help" className="text-sm text-gray-600">{t.auth.register.passwordHelp(PASSWORD_MIN_LENGTH)}<Link href="/privacy" className="text-blue-700 underline">{t.auth.register.privacyLink}</Link></p>
+            <MarketingConsentFields role={role} value={marketing} onChange={setMarketing} idPrefix="register-marketing" />
             {error && (
               <div role="alert" className="text-sm font-medium text-red-600">
                 {error}
@@ -231,6 +237,7 @@ function RegisterForm() {
               >
                 {loading ? t.auth.register.submitting : applying ? t.auth.register.submitApplying : t.auth.register.submit}
               </button>
+              <TermsNote className="mt-3" />
             </div>
           </form>
 
@@ -253,7 +260,7 @@ function RegisterForm() {
           <div className="mt-6 text-center text-sm text-gray-600">
              {t.auth.register.haveAccount}{" "}
              <Link
-               href={callbackUrl !== "/dashboard" ? `/auth/login?callbackUrl=${encodeURIComponent(callbackUrl)}` : "/auth/login"}
+               href={authHref("/auth/login", callbackUrl)}
                className="font-medium text-black hover:underline"
              >
                {t.auth.register.logIn}

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createSuccessStory, updateSuccessStory } from "@/app/actions/success";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
+import { MEMBERS_ONLY_STORIES } from "@/lib/members-only";
 
 type SuccessFormProps = {
   initialData?: {
@@ -169,6 +170,9 @@ export default function SuccessStoryForm({ initialData, onSuccess, onCancel }: S
       </div>
 
       <div>
+        {MEMBERS_ONLY_STORIES && (
+          <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Members only: signed-out readers see only the first paragraph of the description (two when the first is short), then a free sign-up box. The Naver link is shown to members only.</p>
+        )}
         <div className="flex justify-between items-center mb-1">
           <label className="block text-sm font-medium text-gray-700">Detailed Description (Optional)</label>
           <div className="flex bg-gray-100 rounded-lg p-1">
