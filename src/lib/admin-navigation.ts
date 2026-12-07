@@ -2,6 +2,7 @@ export const adminNavigation = [
   { group: "Workspace", items: [
     { href: "/dashboard", label: "Overview", icon: "overview" },
     { href: "/dashboard/applications-admin", label: "Applications", icon: "applications" },
+    { href: "/dashboard/interviews", label: "Interviews", icon: "interviews" },
     { href: "/dashboard/leads", label: "Inquiries", icon: "inquiries" },
     { href: "/dashboard/webinar", label: "Webinar", icon: "inquiries" },
     { href: "/dashboard/contacts", label: "Customers", icon: "customers" },

@@ -1,0 +1,105 @@
+"use server";
+
+import { headers } from "next/headers";
+import { revalidatePath } from "next/cache";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { requireAdmin } from "@/lib/admin";
+import { prisma } from "@/lib/prisma";
+import { allowRequest } from "@/lib/request-limit";
+import { SLOT_GAPS, SLOT_LENGTHS, validTimeZone } from "@/lib/interview-slots";
+import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validInviteToken, validSlotId, type BookingCode, type CancelCode } from "@/lib/interviews";
+
+/* Admin: interview times (/dashboard/interviews). */
+
+export type SlotFormState = { ok?: boolean; error?: string; created?: number };
+
+function field(form: FormData, name: string): string {
+  const value = form.get(name);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function refreshInterviewViews() {
+  revalidatePath("/dashboard/interviews");
+  revalidatePath("/dashboard/applications-admin");
+}
+
+/** Adds interview times from "date, from, to, length, gap" (Korea time). Overlapping times are refused as a whole. */
+export async function createInterviewSlots(_previous: SlotFormState, form: FormData): Promise<SlotFormState> {
+  let adminId: string;
+  try { adminId = (await requireAdmin()).id; } catch { return { error: "Administrator access required." }; }
+  const length = Number(field(form, "length")), gap = Number(field(form, "gap"));
+  if (!(SLOT_LENGTHS as readonly number[]).includes(length)) return { error: "Choose an interview length." };
+  if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { error: "Choose a gap between interviews." };
+  const programId = field(form, "programId") || null;
+  if (programId && !(await prisma.program.findUnique({ where: { id: programId }, select: { id: true } }))) return { error: "That program no longer exists." };
+  const meetingUrl = field(form, "meetingUrl") || null;
+  if (meetingUrl) {
+    let ok = false;
+    try { ok = meetingUrl.length <= 500 && new URL(meetingUrl).protocol === "https:"; } catch {}
+    if (!ok) return { error: "The meeting link must be a full https:// address." };
+  }
+  const note = field(form, "note").slice(0, 500) || null;
+  const result = await createSlots({ date: field(form, "date"), from: field(form, "from"), to: field(form, "to"), length, gap, programId, meetingUrl, note, createdBy: adminId });
+  if (!result.ok) return { error: result.error };
+  refreshInterviewViews();
+  return { ok: true, created: result.created };
+}
+
+/** Removes a time nobody has booked. */
+export async function deleteInterviewSlot(slotId: string): Promise<{ success: boolean; error?: string }> {
+  try { await requireAdmin(); } catch { return { success: false, error: "Administrator access required." }; }
+  const removed = await deleteOpenSlot(slotId);
+  if (!removed) return { success: false, error: "This time is booked or already gone. Refresh the page." };
+  refreshInterviewViews();
+  return { success: true };
+}
+
+/** Cancels the booking on a time; the applicant is emailed the link to choose another one. */
+export async function cancelSlotBooking(slotId: string): Promise<{ success: boolean; error?: string }> {
+  let name: string;
+  try { await requireAdmin(); name = (await getServerSession(authOptions))?.user.name || "Administrator"; } catch { return { success: false, error: "Administrator access required." }; }
+  if (!validSlotId(slotId)) return { success: false, error: "Unknown time." };
+  const slot = await prisma.interviewSlot.findUnique({ where: { id: slotId }, select: { applicationId: true } });
+  if (!slot?.applicationId) return { success: false, error: "Nobody has booked this time. Refresh the page." };
+  const result = await cancelBookingByAdmin(slot.applicationId, name);
+  if (!result.ok) return { success: false, error: result.code === "started" ? "This interview has already started." : result.code === "noBooking" ? "Nobody has booked this time. Refresh the page." : "The booking could not be cancelled." };
+  refreshInterviewViews();
+  revalidatePath("/dashboard", "layout");
+  return { success: true };
+}
+
+/* Public (no sign-in): the applicant's page /interview/<token>. The token is the only key; requests are rate-limited. */
+
+async function clientKey(): Promise<string> {
+  try {
+    const h = await headers();
+    return (h.get("x-forwarded-for")?.split(",")[0] || h.get("x-real-ip") || "unknown").trim();
+  } catch { return "unknown"; }
+}
+
+async function allowed(token: string): Promise<boolean> {
+  return (await allowRequest("interview-token", token, 20, 600)) && (await allowRequest("interview-ip", await clientKey(), 60, 600));
+}
+
+export type BookTimeResult = { ok: true; changed: boolean; slot: { id: string; startsAt: string; endsAt: string; meetingLink: string | null } } | { ok: false; code: BookingCode | "rate" };
+
+/** Books or moves the interview. `timeZone` is the browser's zone, used only for the "your time" line of the email. */
+export async function bookInterviewTime(token: string, slotId: string, timeZone?: string | null): Promise<BookTimeResult> {
+  if (!validInviteToken(token)) return { ok: false, code: "invalidLink" };
+  if (!validSlotId(slotId)) return { ok: false, code: "slotTaken" };
+  if (!(await allowed(token))) return { ok: false, code: "rate" };
+  const result = await bookSlot(token, slotId, { timeZone: validTimeZone(timeZone) ? timeZone : null });
+  if (!result.ok) return result;
+  refreshInterviewViews();
+  return { ok: true, changed: result.changed, slot: { id: result.slot.id, startsAt: result.slot.startsAt.toISOString(), endsAt: result.slot.endsAt.toISOString(), meetingLink: result.slot.meetingLink } };
+}
+
+/** Cancels the applicant's own booking (until 6 hours before it starts). */
+export async function cancelInterviewTime(token: string): Promise<{ ok: true } | { ok: false; code: CancelCode | "rate" }> {
+  if (!validInviteToken(token)) return { ok: false, code: "invalidLink" };
+  if (!(await allowed(token))) return { ok: false, code: "rate" };
+  const result = await cancelBookingByToken(token);
+  if (result.ok) refreshInterviewViews();
+  return result;
+}

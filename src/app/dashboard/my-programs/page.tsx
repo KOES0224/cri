@@ -5,6 +5,9 @@ import Link from "next/link";
 import { BookOpen, ExternalLink, GraduationCap, ChevronRight } from "lucide-react";
 import StudentLayout from "../_components/StudentLayout";
 import { prisma } from "@/lib/prisma";
+import { stepOf, stepWhere } from "@/lib/application-pipeline";
+import { applicantInterviewView, interviewInfoFor } from "@/lib/interviews";
+import InterviewNotice from "../applications/InterviewNotice";
 
 export default async function MyProgramsPage() {
   const session = await getServerSession(authOptions);
@@ -21,6 +24,10 @@ export default async function MyProgramsPage() {
     include: { program: true },
     orderBy: { createdAt: 'desc' }
   });
+
+  // Applications at the interview step: the interview to choose (or the booked one) is shown above the programs.
+  const interviewing = await prisma.application.findMany({ where: { userId: session.user.id, ...stepWhere("SCREENED") }, select: { id: true, status: true, stage: true, program: { select: { title: true } } }, orderBy: { createdAt: "desc" } });
+  const interviewInfo = await interviewInfoFor(interviewing.map(app => app.id));
 
   const ongoing = enrollments.filter(e => e.status === "ONGOING");
   const upcoming = enrollments.filter(e => e.status === "ACCEPTED");
@@ -87,6 +94,12 @@ export default async function MyProgramsPage() {
         </div>
         
         <div className="p-8">
+           {interviewing.map(app => { const step = stepOf(app.status, app.stage); return (
+             <div key={app.id} className="mb-6">
+               <p className="text-sm font-semibold text-gray-900">{app.program.title}</p>
+               <InterviewNotice step={step} interview={applicantInterviewView(step, interviewInfo.get(app.id))} />
+             </div>
+           ); })}
            {enrollments.length === 0 ? (
              <div className="flex flex-col items-center justify-center h-64 text-center border-2 border-dashed border-gray-200 rounded-xl bg-gray-50/30">
                 <BookOpen className="h-10 w-10 text-gray-300 mb-3" />

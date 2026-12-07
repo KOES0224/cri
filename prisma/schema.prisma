@@ -604,3 +604,35 @@ model PaymentLink {
   createdBy    String?
   createdAt    DateTime  @default(now())
 }
+
+/// Interview times admissions offers (admin: /dashboard/interviews). One applicant per slot.
+/// Rules: src/lib/interviews.ts (booking, reminders, automatic "Interview done"); times are stored in UTC and shown in KST.
+model InterviewSlot {
+  id              String    @id @default(cuid())
+  startsAt        DateTime
+  endsAt          DateTime
+  programId       String? // null = any program
+  meetingUrl      String? // optional fixed link (e.g. Zoom); otherwise Google Meet is created when booked
+  note            String? // admin-only
+  applicationId   String?   @unique // booked by; Postgres allows many NULLs, so one slot per application
+  bookedAt        DateTime?
+  calendarEventId String?
+  meetLink        String? // link created by Google Calendar at booking
+  reminderSentAt  DateTime?
+  createdBy       String?
+  createdAt       DateTime  @default(now())
+
+  @@index([startsAt])
+}
+
+/// Scheduling link sent to an applicant: /interview/<token>. Newest active invite per application wins.
+model InterviewInvite {
+  token         String    @id // 32 random bytes, base64url
+  applicationId String
+  sentTo        String? // comma-separated recipients
+  sentAt        DateTime  @default(now())
+  revokedAt     DateTime?
+  createdBy     String?
+
+  @@index([applicationId])
+}

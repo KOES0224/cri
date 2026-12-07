@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Check, ChevronDown, ChevronUp, Columns3, Download, ExternalLink, Loader2, Rows3, Search, Trash2, X } from "lucide-react";
-import { deleteApplication, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
+import { deleteApplication, setApplicationStep, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
+import { PIPELINE_STEPS, STEP_META, isPipelineStep, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
 import { applicationLabels } from "@/lib/application-validation";
 import type { SheetRow } from "@/lib/admin-sheet";
 import { formatKST } from "@/lib/formatKST";
@@ -13,16 +14,19 @@ import { csvDocument } from "@/lib/csv";
  * - One fixed-layout table: every cell clips its own content (no text runs into the next column).
  * - Column widths are dragged on the header edge; row height is a three-way switch (1 line / 3 lines / full).
  * - Clicking a read-only cell opens the whole record in a side panel with the clicked field in view.
- * - Pipeline fields (final course, stage, dates, comments) are edited in place, as before.
+ * - Pipeline fields (final course, step, dates, comments) are edited in place. The step is one select (Applied →
+ *   Passed screening → Interview done → Passed interview → Enrolled / Not accepted) saved through the same workflow as
+ *   the admin list (src/lib/application-pipeline.ts).
  * - Export CSV writes the filtered rows with every column, UTF-8 with BOM so Excel and Google Sheets read Korean.
  * Preferences (widths, hidden columns, row height) persist in localStorage.
  */
 
 type RowMode = "compact" | "cozy" | "full";
-type Kind = "text" | "date" | "stage" | "course" | "textarea" | "applicant" | "resume" | "fee" | "actions";
+type Kind = "text" | "date" | "step" | "course" | "textarea" | "applicant" | "resume" | "fee" | "actions";
 type Column = { key: string; label: string; width: number; kind: Kind; sticky?: boolean; get: (r: SheetRow) => string };
 
-const STAGES = ["REVIEW", "INTERVIEW", "PAYMENT", "ENROLLED", "REJECTED"];
+const STEP_TEXT: Record<PipelineStep, string> = { APPLIED: "text-slate-700", SCREENED: "text-blue-700", INTERVIEWED: "text-violet-700", OFFERED: "text-amber-700", ENROLLED: "text-emerald-700", NOT_ACCEPTED: "text-rose-600" };
+const rowStep = (r: SheetRow) => stepOf(r.status, r.stage);
 const PREFS_KEY = "cri.admin.sheet.v1";
 const MIN_WIDTH = 72;
 /** Form fields in the order admissions reads them; anything else the form ever stored is appended after. */
@@ -53,8 +57,7 @@ function buildColumns(rows: SheetRow[]): Column[] {
     { key: "submittedAt", label: "Submitted", width: 110, kind: "text", get: (r) => formatKST(r.createdAt, "yyyy-MM-dd") },
     { key: "program", label: "Program", width: 240, kind: "text", get: (r) => r.program.title },
     { key: "finalRegisteredCourse", label: "Final course", width: 220, kind: "course", get: (r) => r.finalRegisteredCourse || "" },
-    { key: "stage", label: "Stage", width: 130, kind: "stage", get: (r) => r.stage || "REVIEW" },
-    { key: "status", label: "Decision", width: 110, kind: "text", get: (r) => r.status },
+    { key: "step", label: "Step", width: 170, kind: "step", get: (r) => STEP_META[rowStep(r)].label },
     { key: "interviewDate", label: "Interview date", width: 140, kind: "date", get: (r) => day(r.interviewDate) },
     { key: "paymentDeadline", label: "Payment deadline", width: 150, kind: "date", get: (r) => day(r.paymentDeadline) },
     { key: "interviewComments", label: "Interview comments", width: 260, kind: "textarea", get: (r) => r.interviewComments || "" },
@@ -102,14 +105,14 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
 
   // Filters and sort
   const [search, setSearch] = useState("");
-  const [stageFilter, setStageFilter] = useState("ALL");
+  const [stepFilter, setStepFilter] = useState<"ALL" | PipelineStep>("ALL");
   const [programFilter, setProgramFilter] = useState("ALL");
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
   const programTitles = useMemo(() => Array.from(new Set(initialRows.map((r) => r.program.title))).sort(), [initialRows]);
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = rows.filter((r) => {
-      if (stageFilter !== "ALL" && (r.stage || "REVIEW") !== stageFilter) return false;
+      if (stepFilter !== "ALL" && rowStep(r) !== stepFilter) return false;
       if (programFilter !== "ALL" && r.program.title !== programFilter) return false;
       if (!q) return true;
       const hay = `${r.user.name || ""} ${r.user.email} ${r.program.title} ${str(r.form.studentFirstName)} ${str(r.form.studentLastName)} ${str(r.form.studentEmail)} ${str(r.form.school)} ${r.user.studentCode || ""}`.toLowerCase();
@@ -120,7 +123,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
       if (col) list = [...list].sort((a, b) => col.get(a).localeCompare(col.get(b), undefined, { numeric: true }) * sort.dir);
     }
     return list;
-  }, [rows, search, stageFilter, programFilter, sort, base]);
+  }, [rows, search, stepFilter, programFilter, sort, base]);
 
   // Column resize by dragging the header edge
   const drag = useRef<{ key: string; startX: number; startWidth: number } | null>(null);
@@ -138,18 +141,39 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   // Inline edits of the pipeline fields
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveNote, setSaveNote] = useState<{ text: string; ok: boolean } | null>(null);
-  const save = useCallback(async (row: SheetRow, field: "stage" | "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
+  const save = useCallback(async (row: SheetRow, field: "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
     if (saving[row.id]) return;
-    const enrollment = field === "stage" && value === "ENROLLED";
-    if (enrollment && !window.confirm("Mark as ENROLLED? Confirm that admission, tuition arrangements and registration have been verified.")) return;
     const payload = field === "interviewDate" || field === "paymentDeadline" ? { [field]: value ? new Date(value) : null } : { [field]: value };
     const previous = row;
     setSaving((s) => ({ ...s, [row.id]: true }));
     setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, [field]: field.endsWith("Date") || field.endsWith("Deadline") ? (value ? new Date(value).toISOString() : null) : value } : r)));
     try {
-      const result = await updateApplicationProcessingFields(row.id, payload, row.updatedAt, enrollment);
+      const result = await updateApplicationProcessingFields(row.id, payload, row.updatedAt);
       if (!result.success) throw new Error(result.error || "Could not save.");
-      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: String(result.updatedAt ?? r.updatedAt), status: result.status ?? r.status, stage: result.stage ?? r.stage } : r)));
+      // ISO keeps the milliseconds the next save's concurrency check compares.
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt ? new Date(result.updatedAt).toISOString() : r.updatedAt, status: result.status ?? r.status, stage: result.stage ?? r.stage } : r)));
+      setSaveNote({ text: "Saved", ok: true });
+    } catch (error) {
+      setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
+      setSaveNote({ text: error instanceof Error ? error.message : "Could not save.", ok: false });
+    } finally {
+      setSaving((s) => { const n = { ...s }; delete n[row.id]; return n; });
+    }
+  }, [saving]);
+
+  /** The step select: one status/stage pair through the shared workflow. Enrolled asks for the registration check. */
+  const saveStep = useCallback(async (row: SheetRow, value: string) => {
+    if (saving[row.id] || !isPipelineStep(value) || value === rowStep(row)) return;
+    const enrollment = value === "ENROLLED";
+    if (enrollment && !window.confirm("Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.")) return;
+    if (rowStep(row) === "SCREENED" && (value === "APPLIED" || value === "NOT_ACCEPTED") && !window.confirm("A booked interview time that has not started is freed and the scheduling link stops working. The applicant is not emailed. Continue?")) return;
+    const previous = row;
+    setSaving((s) => ({ ...s, [row.id]: true }));
+    setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, ...stepFields(value) } : r)));
+    try {
+      const result = await setApplicationStep(row.id, value, row.updatedAt, enrollment);
+      if (!result.success) throw new Error(result.error || "Could not save.");
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage } : r)));
       setSaveNote({ text: "Saved", ok: true });
     } catch (error) {
       setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
@@ -205,9 +229,9 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, email, school…" className="w-64 rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-sm focus:border-blue-500 focus:outline-none" />
         </label>
-        <select value={stageFilter} onChange={(e) => setStageFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
-          <option value="ALL">All stages</option>
-          {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+        <select value={stepFilter} onChange={(e) => setStepFilter(isPipelineStep(e.target.value) ? e.target.value : "ALL")} aria-label="Filter by step" className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
+          <option value="ALL">All steps</option>
+          {PIPELINE_STEPS.map((s) => <option key={s} value={s}>{STEP_META[s].label}</option>)}
         </select>
         <select value={programFilter} onChange={(e) => setProgramFilter(e.target.value)} className="max-w-[240px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
           <option value="ALL">All programs</option>
@@ -279,7 +303,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
                     const cellClass = `border-b border-r border-slate-200 p-0 align-top ${c.sticky ? "sticky z-10 bg-white group-hover:bg-blue-50" : "group-hover:bg-blue-50/20"}`;
                     if (c.kind === "actions") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => void remove(r)} title="Delete application" className="flex h-full w-full items-start justify-center px-2 py-2 text-slate-300 hover:text-red-600"><Trash2 className="h-4 w-4" /></button></td>;
                     if (c.kind === "applicant") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => setDetail({ id: r.id, key: "applicant" })} className="block w-full overflow-hidden px-2 py-1.5 text-left hover:bg-blue-50"><div className="truncate font-semibold text-slate-900">{r.user.name || "—"}</div><div className="truncate text-[11px] text-slate-500">{r.user.email}</div></button></td>;
-                    if (c.kind === "stage") return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={r.stage || "REVIEW"} onChange={(e) => void save(r, "stage", e.target.value)} className={`${inputClass} font-bold ${r.stage === "ENROLLED" ? "text-emerald-700" : r.stage === "REJECTED" ? "text-red-600" : r.stage === "PAYMENT" ? "text-amber-700" : "text-blue-700"}`}>{STAGES.map((s) => <option key={s} value={s}>{s}</option>)}</select></td>;
+                    if (c.kind === "step") { const step = rowStep(r); return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={step} onChange={(e) => void saveStep(r, e.target.value)} aria-label={`Step for ${r.user.name || r.user.email}`} className={`${inputClass} font-bold ${STEP_TEXT[step]}`}>{PIPELINE_STEPS.map((s) => <option key={s} value={s}>{STEP_META[s].label}</option>)}</select></td>; }
                     if (c.kind === "course") return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={r.finalRegisteredCourse || ""} onChange={(e) => void save(r, "finalRegisteredCourse", e.target.value)} className={inputClass}><option value="">—</option>{programs.map((p) => <option key={p} value={p}>{p}</option>)}</select></td>;
                     if (c.kind === "date") { const field = c.key as "interviewDate" | "paymentDeadline"; return <td key={c.key} className={cellClass}><input disabled={!!saving[r.id]} type="date" value={day(r[field])} onChange={(e) => void save(r, field, e.target.value)} className={`${inputClass} font-mono`} /></td>; }
                     if (c.kind === "textarea") { const field = c.key as "interviewComments" | "generalComments"; return <td key={c.key} className={cellClass}><textarea key={`${r.id}-${field}-${rowMode}`} disabled={!!saving[r.id]} rows={textareaRows} defaultValue={r[field] || ""} onBlur={(e) => { if (e.target.value !== (r[field] || "")) void save(r, field, e.target.value); }} placeholder="…" className={`${inputClass} resize-none leading-snug`} /></td>; }

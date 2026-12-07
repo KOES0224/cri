@@ -1,0 +1,179 @@
+/**
+ * Interview times: building slots from an admin's "date, from, to, length, gap" and formatting them in Korea time.
+ * Pure (no database, no server imports) so the admin form, the applicant page and the emails share it.
+ * Korea time is UTC+9 all year (Asia/Seoul has no daylight saving), so conversion is a fixed offset.
+ */
+
+export const KST_OFFSET_MS = 9 * 3600_000;
+export const SLOT_LENGTHS = [15, 20, 30, 45, 60] as const;
+export const SLOT_GAPS = [0, 5, 10, 15] as const;
+/** At most this many times are created from one form submission. */
+export const MAX_SLOTS_PER_BATCH = 48;
+
+/** Applicants book at least this far ahead, so admissions can prepare. */
+export const BOOKING_LEAD_MS = 12 * 3600_000;
+/** A booking can be changed or cancelled by the applicant until this long before it starts. */
+export const CHANGE_CUTOFF_MS = 6 * 3600_000;
+/** Reminders go out when an interview starts within this window ... */
+export const REMINDER_WINDOW_MS = 24 * 3600_000;
+/** ... but not when it is closer than this (a reminder that late is no help). */
+export const REMINDER_MIN_LEAD_MS = 2 * 3600_000;
+
+export type SlotTime = { startsAt: Date; endsAt: Date };
+
+/* Booking rules as pure checks (the database queries in src/lib/interviews.ts apply the same limits). */
+
+/** A time an applicant may book: it starts more than 12 hours from now. */
+export function bookable(startsAt: Date, now: Date): boolean {
+  return startsAt.getTime() > now.getTime() + BOOKING_LEAD_MS;
+}
+
+/** The applicant may still change or cancel a booking: it starts 6 hours or more from now. */
+export function applicantCanChange(startsAt: Date, now: Date): boolean {
+  return startsAt.getTime() - now.getTime() >= CHANGE_CUTOFF_MS;
+}
+
+/**
+ * One reminder per booking: due when the interview starts within the next 24 hours but more than 2 hours from now,
+ * only for bookings made more than 24 hours before the start, and only once.
+ */
+export function reminderDue(slot: { startsAt: Date; bookedAt: Date | null; reminderSentAt: Date | null }, now: Date): boolean {
+  if (!slot.bookedAt || slot.reminderSentAt) return false;
+  const lead = slot.startsAt.getTime() - now.getTime();
+  return lead > REMINDER_MIN_LEAD_MS && lead <= REMINDER_WINDOW_MS && slot.startsAt.getTime() - slot.bookedAt.getTime() > REMINDER_WINDOW_MS;
+}
+export type SlotPlan = { date: string; from: string; to: string; length: number; gap: number };
+export type SlotPlanError = "date" | "time" | "order" | "length" | "gap" | "none" | "tooMany" | "past";
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** "2026-12-16" + "10:00" (Korea time) → the UTC instant, or null for an invalid date or time. */
+export function kstToUtc(date: string, time: string): Date | null {
+  const d = DATE_RE.exec(date), t = TIME_RE.exec(time);
+  if (!d || !t) return null;
+  const [y, m, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
+  const ms = Date.UTC(y, m - 1, day, Number(t[1]), Number(t[2])) - KST_OFFSET_MS;
+  // Reject 2026-02-30 and the like: the calendar day must survive the round trip.
+  const check = new Date(ms + KST_OFFSET_MS);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== day) return null;
+  return new Date(ms);
+}
+
+/** Calendar fields of an instant in Korea time. */
+export function kstParts(at: Date): { year: number; month: number; day: number; weekday: number; hour: number; minute: number } {
+  const k = new Date(at.getTime() + KST_OFFSET_MS);
+  return { year: k.getUTCFullYear(), month: k.getUTCMonth() + 1, day: k.getUTCDate(), weekday: k.getUTCDay(), hour: k.getUTCHours(), minute: k.getUTCMinutes() };
+}
+
+/** "2026-12-16": the Korean calendar day, used to group times by day. */
+export function kstDateKey(at: Date): string {
+  return new Date(at.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** "10:00" in Korea time (24-hour). */
+export function kstTime(at: Date): string {
+  const p = kstParts(at);
+  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+}
+
+/**
+ * Slots from `from` to `to` on one Korean day: each `length` minutes long, `gap` minutes apart; the last one ends at or
+ * before `to`. Errors name what is wrong so the form can say it.
+ */
+export function buildSlots(plan: SlotPlan, now = new Date()): { slots: SlotTime[] } | { error: SlotPlanError } {
+  if (!DATE_RE.test(plan.date)) return { error: "date" };
+  if (!TIME_RE.test(plan.from) || !TIME_RE.test(plan.to)) return { error: "time" };
+  if (!(SLOT_LENGTHS as readonly number[]).includes(plan.length)) return { error: "length" };
+  if (!(SLOT_GAPS as readonly number[]).includes(plan.gap)) return { error: "gap" };
+  const start = kstToUtc(plan.date, plan.from), end = kstToUtc(plan.date, plan.to);
+  if (!start || !end) return { error: "date" };
+  if (end.getTime() <= start.getTime()) return { error: "order" };
+  if (start.getTime() <= now.getTime()) return { error: "past" };
+  const slots: SlotTime[] = [];
+  const step = (plan.length + plan.gap) * 60_000, length = plan.length * 60_000;
+  for (let t = start.getTime(); t + length <= end.getTime(); t += step) {
+    if (slots.length === MAX_SLOTS_PER_BATCH) return { error: "tooMany" };
+    slots.push({ startsAt: new Date(t), endsAt: new Date(t + length) });
+  }
+  return slots.length ? { slots } : { error: "none" };
+}
+
+/** True when two time ranges share any moment (touching ends do not overlap). */
+export function overlaps(a: SlotTime, b: SlotTime): boolean {
+  return a.startsAt.getTime() < b.endsAt.getTime() && b.startsAt.getTime() < a.endsAt.getTime();
+}
+
+/** The first existing slot that a new one overlaps, if any. */
+export function findOverlap<T extends SlotTime>(candidates: SlotTime[], existing: T[]): { candidate: SlotTime; existing: T } | null {
+  for (const candidate of candidates) for (const slot of existing) if (overlaps(candidate, slot)) return { candidate, existing: slot };
+  return null;
+}
+
+const KO_WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
+const EN_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function koClock(at: Date): { half: string; clock: string } {
+  const p = kstParts(at);
+  const hour12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
+  return { half: p.hour < 12 ? "오전" : "오후", clock: `${hour12}:${String(p.minute).padStart(2, "0")}` };
+}
+
+/** "12월 16일 (수)" */
+export function formatKstDayKo(at: Date): string {
+  const p = kstParts(at);
+  return `${p.month}월 ${p.day}일 (${KO_WEEKDAYS[p.weekday]})`;
+}
+
+/** "Wed 16 Dec" */
+export function formatKstDayEn(at: Date): string {
+  const p = kstParts(at);
+  return `${EN_WEEKDAYS[p.weekday]} ${p.day} ${EN_MONTHS[p.month - 1]}`;
+}
+
+/** "오전 10:00–10:30", or "오전 11:45–오후 12:15" across noon. */
+export function formatKstRangeKo(start: Date, end: Date): string {
+  const a = koClock(start), b = koClock(end);
+  return a.half === b.half ? `${a.half} ${a.clock}–${b.clock}` : `${a.half} ${a.clock}–${b.half} ${b.clock}`;
+}
+
+/** "2026년 12월 16일 (수) 오전 10:00–10:30" */
+export function formatSlotKo(start: Date, end: Date): string {
+  return `${kstParts(start).year}년 ${formatKstDayKo(start)} ${formatKstRangeKo(start, end)}`;
+}
+
+/** "Wed 16 Dec 2026, 10:00–10:30 (Korea time)" */
+export function formatSlotEn(start: Date, end: Date): string {
+  return `${formatKstDayEn(start)} ${kstParts(start).year}, ${kstTime(start)}–${kstTime(end)} (Korea time)`;
+}
+
+/** "12월 16일 (수) 오전 10:00" — short, for email subjects. */
+export function formatSlotShortKo(start: Date): string {
+  const c = koClock(start);
+  return `${formatKstDayKo(start)} ${c.half} ${c.clock}`;
+}
+
+/** True for an IANA time zone this runtime knows (the applicant's browser sends one). */
+export function validTimeZone(zone: unknown): zone is string {
+  if (typeof zone !== "string" || !zone || zone.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(zone)) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); return true; } catch { return false; }
+}
+
+/**
+ * The same range in another time zone, for "your time" lines: "Tue 15 Dec, 8:00 PM – 8:30 PM (America/New_York)".
+ * Null when the zone is Korea's own, unknown or invalid.
+ */
+export function formatInZone(start: Date, end: Date, zone: string | null | undefined, locale: "ko" | "en"): string | null {
+  if (!validTimeZone(zone)) return null;
+  const sameOffset = (at: Date) => {
+    const local = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+    const korea = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+    return local === korea;
+  };
+  if (sameOffset(start) && sameOffset(end)) return null;
+  const tag = locale === "ko" ? "ko-KR" : "en-US";
+  const day = new Intl.DateTimeFormat(tag, { timeZone: zone, month: "short", day: "numeric", weekday: "short" }).format(start);
+  const time = (at: Date) => new Intl.DateTimeFormat(tag, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(at);
+  return `${day} ${time(start)} – ${time(end)} (${zone})`;
+}

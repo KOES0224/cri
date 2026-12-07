@@ -3,7 +3,12 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { FileText, MessageSquare, BookOpen, Clock, Calendar, ChevronRight, X } from "lucide-react";
+import { FileText, MessageSquare, BookOpen, Clock, Calendar, CalendarClock, X } from "lucide-react";
+import { APPLICANT_STEP_TEXT, type PipelineStep } from "@/lib/application-pipeline";
+import InterviewNotice, { type InterviewNoticeData } from "../applications/InterviewNotice";
+
+/** An application still in progress, with what its interview step needs (see dashboard/page.tsx). */
+type PendingApplication = { id: string; title: string; step: PipelineStep; interview: InterviewNoticeData };
 
 export default function StudentDashboard({ 
   name, 
@@ -18,7 +23,7 @@ export default function StudentDashboard({
   unreadCount: number;
   activePrograms: number;
   totalApplications: number;
-  pendingApplications: any[];
+  pendingApplications: PendingApplication[];
   pendingAssignments: any[];
   upcomingEvents: any[];
 }) {
@@ -33,6 +38,8 @@ export default function StudentDashboard({
   }, [searchParams]);
 
   const totalPending = pendingApplications.length + pendingAssignments.length;
+  // An interview time to choose is the one thing an applicant has to do themselves: it gets its own banner.
+  const toSchedule = pendingApplications.filter(app => app.step === "SCREENED" && app.interview?.chooseUrl && !app.interview.booked);
   return (
     <>
       <div className="mb-8 flex md:flex-row flex-col justify-between items-start md:items-center">
@@ -50,6 +57,13 @@ export default function StudentDashboard({
           </span>
         </div>
       </div>
+
+      {toSchedule.map(app => (
+        <div key={app.id} className="mb-6 flex flex-col gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="flex items-start gap-3 text-sm text-blue-950"><CalendarClock className="mt-0.5 h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" /><span><strong className="font-semibold">{app.title}</strong>: your application passed the first review. Choose a time for a short online interview.</span></p>
+          <Link href={app.interview!.chooseUrl!} className="inline-flex shrink-0 items-center justify-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800">Choose your interview time</Link>
+        </div>
+      ))}
 
       {/* Stats Overview */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
@@ -211,10 +225,13 @@ export default function StudentDashboard({
                       </h4>
                       <div className="space-y-3">
                         {pendingApplications.map((app) => (
-                          <Link href={`/dashboard/applications`} key={app.id} onClick={() => setIsPendingModalOpen(false)} className="block bg-gray-50 rounded-xl p-4 hover:bg-gray-100 border border-gray-100 transition-colors">
-                            <h5 className="font-semibold text-gray-900 text-sm">{app.program?.title || "Program Application"}</h5>
-                            <p className="text-xs text-gray-500 mt-1">Status: Under Review</p>
-                          </Link>
+                          <div key={app.id} className="bg-gray-50 rounded-xl p-4 border border-gray-100">
+                            <Link href="/dashboard/applications" onClick={() => setIsPendingModalOpen(false)} className="block hover:text-blue-700">
+                              <h5 className="font-semibold text-gray-900 text-sm">{app.title || "Program Application"}</h5>
+                              <p className="text-xs text-gray-500 mt-1">{APPLICANT_STEP_TEXT[app.step].badge}</p>
+                            </Link>
+                            <InterviewNotice step={app.step} interview={app.interview} compact />
+                          </div>
                         ))}
                       </div>
                     </div>
