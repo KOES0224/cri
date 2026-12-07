@@ -6,6 +6,7 @@ import { COHORTS, SEGMENTS, segmentOf } from "@/lib/contacts";
 import { CONTACT_FLAGS, CONTACT_STATUSES, contactInclude, contactWhere, filtersToQuery, parseContactFilters, siblingCandidates } from "@/lib/contact-query";
 import ContactsTable, { type ContactRow } from "./ContactsTable";
 import AudienceSync from "./AudienceSync";
+import { ui } from "../_components/admin-ui";
 
 const PAGE_SIZE = 50;
 const CUSTOMER_SCOPE = { programs: { some: { status: { in: ["ENROLLED", "UNPAID"] } } } };
@@ -64,7 +65,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
     </header>
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
       <form className="flex flex-wrap items-end gap-3 border-b border-slate-200 p-5" action="/dashboard/contacts">
-        <div className="min-w-0 flex-1"><label htmlFor="c-q" className="mb-1.5 block text-xs font-semibold text-slate-600">Search</label><input id="c-q" name="q" defaultValue={filters.q} placeholder="Name, email, phone, school, parent or note" maxLength={100} className="w-full min-w-48 rounded-lg border border-slate-200 px-3 py-2 text-sm" /></div>
+        <div className={ui.searchField}><label htmlFor="c-q" className={ui.label}>Search</label><input id="c-q" name="q" defaultValue={filters.q} placeholder="Name, email, phone, school, parent or note" maxLength={100} className={ui.input} /></div>
         <div><label htmlFor="c-status" className="mb-1.5 block text-xs font-semibold text-slate-600">Show</label><select id="c-status" name="status" defaultValue={filters.status} className={select}>{CONTACT_STATUSES.map(s => <option key={s} value={s}>{STATUS_LABELS[s]}</option>)}</select></div>
         <div><label htmlFor="c-segment" className="mb-1.5 block text-xs font-semibold text-slate-600">Segment</label><select id="c-segment" name="segment" defaultValue={filters.segment} className={select}><option value="">All segments</option>{SEGMENTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
         <div><label htmlFor="c-cohort" className="mb-1.5 block text-xs font-semibold text-slate-600">Program</label><select id="c-cohort" name="cohort" defaultValue={filters.cohort} className={select}><option value="">All programs</option>{cohorts.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
