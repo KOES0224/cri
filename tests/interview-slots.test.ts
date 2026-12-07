@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAX_OFFERED_TIMES, MAX_SLOTS_PER_BATCH, applicantCanChange, bookable, buildSlots, findOverlap, formatInZone, formatKstDayEn, formatKstDayKo, formatKstRangeKo,
+  MAX_OFFERED_TIMES, MAX_SLOTS_PER_BATCH, MEETING_URL_ERROR, applicantCanChange, bookable, buildSlots, canRebookAfterCancel, checkMeetingUrl, findOverlap, formatInZone, formatKstDayEn, formatKstDayKo, formatKstRangeKo,
   formatSlotEn, formatSlotKo, formatSlotPlainEn, formatSlotShortKo, kstDateKey, kstTime, kstToUtc, overlaps, reminderDue, validTimeZone,
 } from '../src/lib/interview-slots';
 import { INVITE_MAIL_MAX_TIMES, offeredSetHash } from '../src/lib/interview-mail';
@@ -110,4 +110,24 @@ test('offered times: at most 50 per link; the invitation lists 12 and keys its e
   assert.equal(offeredSetHash(['b1', 'a1', 'a1']), offeredSetHash(['a1', 'b1']), 'order and repeats do not matter');
   assert.notEqual(offeredSetHash(['a1', 'b1']), offeredSetHash(['a1']), 'another set is another email');
   assert.match(offeredSetHash(['a1']), /^[0-9a-f]{16}$/);
+});
+
+test('after cancelling, the applicant can book again only while an offered time stays open', () => {
+  const now = new Date('2026-12-10T00:00:00Z');
+  const booked = (hours: number) => ({ id: 'slot-booked', startsAt: new Date(now.getTime() + hours * H) });
+  // Another offered time is open: always.
+  assert.equal(canRebookAfterCancel({ otherOpenTimes: 1, booked: booked(9), offeredIds: ['slot-booked'], now }), true);
+  // Nothing else open: only the cancelled time itself, while it is still offered and more than 12 hours ahead.
+  assert.equal(canRebookAfterCancel({ otherOpenTimes: 0, booked: booked(30), offeredIds: ['slot-booked'], now }), true);
+  assert.equal(canRebookAfterCancel({ otherOpenTimes: 0, booked: booked(9), offeredIds: ['slot-booked'], now }), false, 'between 12 and 6 hours before');
+  assert.equal(canRebookAfterCancel({ otherOpenTimes: 0, booked: booked(12), offeredIds: ['slot-booked'], now }), false);
+  assert.equal(canRebookAfterCancel({ otherOpenTimes: 0, booked: booked(30), offeredIds: ['another'], now }), false, 'no longer offered');
+});
+
+test('a fixed meeting link is optional and must be a full https address', () => {
+  for (const empty of ['', '   ', undefined, null]) assert.deepEqual(checkMeetingUrl(empty), { ok: true, url: null });
+  assert.deepEqual(checkMeetingUrl(' https://zoom.example.test/j/1 '), { ok: true, url: 'https://zoom.example.test/j/1' });
+  for (const bad of ['http://zoom.example.test/j/1', 'zoom.example.test/j/1', 'javascript:alert(1)', `https://example.test/${'a'.repeat(500)}`, 42]) {
+    assert.deepEqual(checkMeetingUrl(bad), { ok: false, error: MEETING_URL_ERROR }, String(bad).slice(0, 40));
+  }
 });

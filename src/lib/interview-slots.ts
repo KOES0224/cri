@@ -36,6 +36,29 @@ export function applicantCanChange(startsAt: Date, now: Date): boolean {
 }
 
 /**
+ * Whether an applicant who cancels their booking now can book again from their link: another offered time is open, or
+ * the cancelled time itself stays offered and is still more than 12 hours ahead. (Cancelling is allowed until 6 hours
+ * before, so between 12 and 6 hours the cancelled time cannot be booked again.)
+ */
+export function canRebookAfterCancel(input: { otherOpenTimes: number; booked: { id: string; startsAt: Date }; offeredIds: string[]; now: Date }): boolean {
+  return input.otherOpenTimes > 0 || (input.offeredIds.includes(input.booked.id) && bookable(input.booked.startsAt, input.now));
+}
+
+export const MEETING_URL_ERROR = "The meeting link must be a full https:// address.";
+
+/** A fixed meeting link typed by admissions (optional): empty is none; otherwise an https address of at most 500 characters. */
+export function checkMeetingUrl(value: unknown): { ok: true; url: string | null } | { ok: false; error: string } {
+  if (value === null || value === undefined) return { ok: true, url: null };
+  if (typeof value !== "string") return { ok: false, error: MEETING_URL_ERROR };
+  const url = value.trim();
+  if (!url) return { ok: true, url: null };
+  try {
+    if (url.length <= 500 && new URL(url).protocol === "https:") return { ok: true, url };
+  } catch {}
+  return { ok: false, error: MEETING_URL_ERROR };
+}
+
+/**
  * One reminder per booking: due when the interview starts within the next 24 hours but more than 2 hours from now,
  * only for bookings made more than 24 hours before the start, and only once.
  */

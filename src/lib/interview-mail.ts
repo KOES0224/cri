@@ -49,20 +49,39 @@ export function offeredSetHash(slotIds: string[]): string {
 }
 
 /**
- * The scheduling link after the first review ("Pass screening & send interview link", or new times on the same link),
- * with the times admissions offered, in Korea time.
+ * The scheduling link with the times admissions offered, in Korea time. The first email with a link is the invitation
+ * after the first review ("Pass screening & send interview link"). `followUp`: an email with this link already went
+ * out, so this one only gives the times again, without a second congratulation: as new times that replace the earlier
+ * ones (`newTimes`, the set changed: "Change offered times"), or the same times again ("Resend link").
  */
-export async function sendInterviewInviteMail(input: { app: InterviewMailApp; url: string; token: string; slots: Array<{ id: string; startsAt: Date; endsAt: Date }> }) {
-  const { app, url } = input;
+export async function sendInterviewInviteMail(input: { app: InterviewMailApp; url: string; token: string; slots: Array<{ id: string; startsAt: Date; endsAt: Date }>; followUp?: { newTimes: boolean } | null }) {
+  const { app, url, followUp } = input;
   const slots = [...input.slots].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
   const shown = slots.slice(0, INVITE_MAIL_MAX_TIMES), rest = slots.length - shown.length;
+  const whoseKo = app.studentName ? `${app.studentName} 학생의 ` : "";
+  const openingKo = !followUp
+    ? [
+        app.studentName ? `${app.studentName} 학생이 지원한 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.` : `지원하신 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.`,
+        ``,
+        `다음 단계는 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`,
+      ]
+    : followUp.newTimes
+      ? [`${whoseKo}${app.programTitle} 인터뷰 시간을 새로 안내해 드립니다. 이전에 안내해 드린 시간 대신 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`]
+      : [`${whoseKo}${app.programTitle} 인터뷰 시간을 다시 안내해 드립니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`];
+  const openingEn = !followUp
+    ? [
+        `${possessiveEn(app, true)} application to ${app.programTitle} has passed our first review. Congratulations.`,
+        ``,
+        `The next step is a short online interview. These are the times you can choose from (Korea time):`,
+      ]
+    : followUp.newTimes
+      ? [`Here are new times for ${possessiveEn(app, false)} interview for ${app.programTitle}. They replace the times we sent before; please choose one of these (Korea time):`]
+      : [`Here again are the times you can choose from for ${possessiveEn(app, false)} interview for ${app.programTitle} (Korea time):`];
   const text = lines(
     [
       `안녕하세요, CRI 입학팀입니다.`,
       ``,
-      app.studentName ? `${app.studentName} 학생이 지원한 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.` : `지원하신 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.`,
-      ``,
-      `다음 단계는 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`,
+      ...openingKo,
       ``,
       ...shown.map((slot) => `- ${formatSlotKo(slot.startsAt, slot.endsAt)}`),
       rest > 0 ? `- 외 ${rest}개 (링크에서 모두 보실 수 있습니다)` : null,
@@ -81,9 +100,7 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
     [
       `Hello from CRI Admissions.`,
       ``,
-      `${possessiveEn(app, true)} application to ${app.programTitle} has passed our first review. Congratulations.`,
-      ``,
-      `The next step is a short online interview. These are the times you can choose from (Korea time):`,
+      ...openingEn,
       ``,
       ...shown.map((slot) => `- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)}`),
       rest > 0 ? `- and ${rest} more (all on the page)` : null,
@@ -101,12 +118,13 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
   );
   return sendEmail({
     to: app.recipients,
-    subject: `[CRI] 서류 심사 결과 및 인터뷰 일정 선택 안내 / Interview invitation`,
+    subject: !followUp ? `[CRI] 서류 심사 결과 및 인터뷰 일정 선택 안내 / Interview invitation` : followUp.newTimes ? `[CRI] 인터뷰 시간 새로 안내 / New interview times` : `[CRI] 인터뷰 시간 다시 안내 / Interview times`,
     text,
     replyTo: ADMISSIONS_EMAIL,
-    // One per link and set of times per minute: a double click sends once; new times, or a deliberate "Resend link"
-    // a minute later, go out again.
-    idempotencyKey: key("invite", input.token, offeredSetHash(slots.map((slot) => slot.id)), Math.floor(Date.now() / 60_000)),
+    // One per link, kind of email and set of times per minute: a double click sends once; new times, or a deliberate
+    // "Resend link" a minute later, go out again. (The kind is in the key because a key reused with other content is
+    // refused rather than deduplicated.)
+    idempotencyKey: key("invite", input.token, !followUp ? "first" : followUp.newTimes ? "new" : "again", offeredSetHash(slots.map((slot) => slot.id)), Math.floor(Date.now() / 60_000)),
   });
 }
 
@@ -264,9 +282,23 @@ export async function sendInterviewReminderMail(input: { app: InterviewMailApp; 
   });
 }
 
+/** Applications on Passed screening with nothing to book: where admissions sends them new times. */
+export const NEED_TIMES_PATH = "/dashboard/applications-admin?step=SCREENED&needs=times";
+
+/** An applicant left with nothing to book, as the admissions notices list them. */
+export type WaitingApplicant = { name: string; programTitle: string; userId: string };
+
+function waitingLines(applicants: WaitingApplicant[]): string[] {
+  return [
+    ...applicants.map((applicant) => `- ${applicant.name || "-"} · ${applicant.programTitle} · ${SITE_ORIGIN}/dashboard/users/${applicant.userId}`),
+    `Send them new times with "Change offered times" on Applications: ${SITE_ORIGIN}${NEED_TIMES_PATH}`,
+  ];
+}
+
 /**
  * Admissions inbox: a booking was made, moved or cancelled. English, like the site's other admin notices.
  * `noTimesLeft`: after a cancellation, none of the times offered to the applicant is open any more.
+ * `othersWithoutTimes`: after a booking, the other applicants that time was the last open offered time for.
  */
 export async function notifyAdmissionsInterview(input: {
   kind: "booked" | "changed" | "cancelled";
@@ -275,28 +307,63 @@ export async function notifyAdmissionsInterview(input: {
   slot: InterviewMailSlot;
   previous?: { startsAt: Date; endsAt: Date } | null;
   noTimesLeft?: boolean;
+  othersWithoutTimes?: WaitingApplicant[];
 }) {
   const { app, slot, kind } = input;
+  const others = kind === "cancelled" ? [] : input.othersWithoutTimes ?? [];
   const heading = kind === "booked" ? "An applicant booked an interview." : kind === "changed" ? "An applicant moved their interview." : input.by === "admin" ? "An interview booking was cancelled by admissions; the applicant was asked to choose another time." : "An applicant cancelled their interview booking.";
-  const text = lines([
-    heading,
-    ``,
-    `Student: ${app.studentName || "-"}`,
-    `Program: ${app.programTitle}`,
-    `${kind === "cancelled" ? "Cancelled time" : "Time"}: ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
-    input.previous ? `Previously: ${formatSlotEn(input.previous.startsAt, input.previous.endsAt)}` : null,
-    kind !== "cancelled" ? (slot.meetingLink ? `Meeting link: ${slot.meetingLink}` : `Meeting link: none yet. Google Calendar is not set up or did not answer, so send the applicant a link yourself.`) : null,
-    kind === "cancelled" && input.noTimesLeft ? `None of the times offered to this applicant is open now: send new times with "Change offered times" on Applications.` : null,
-    `Applicant emails: ${app.recipients.join(", ") || "-"}`,
-    ``,
-    `Interviews: ${SITE_ORIGIN}/dashboard/interviews`,
-    app.userId ? `Applicant: ${SITE_ORIGIN}/dashboard/users/${app.userId}` : `Applications: ${SITE_ORIGIN}/dashboard/applications-admin?step=SCREENED`,
-  ]);
+  const text = lines(
+    [
+      heading,
+      ``,
+      `Student: ${app.studentName || "-"}`,
+      `Program: ${app.programTitle}`,
+      `${kind === "cancelled" ? "Cancelled time" : "Time"}: ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
+      input.previous ? `Previously: ${formatSlotEn(input.previous.startsAt, input.previous.endsAt)}` : null,
+      kind !== "cancelled" ? (slot.meetingLink ? `Meeting link: ${slot.meetingLink}` : `Meeting link: none yet. Google Calendar is not set up or did not answer, so send the applicant a link yourself.`) : null,
+      kind === "cancelled" && input.noTimesLeft ? `None of the times offered to this applicant is open now: send new times with "Change offered times" on Applications.` : null,
+      `Applicant emails: ${app.recipients.join(", ") || "-"}`,
+    ],
+    others.length
+      ? [``, `This time was also the last open one offered to ${others.length === 1 ? "another applicant, who now has" : `${others.length} other applicants, who now have`} nothing to book (their interview page says new times will follow):`, ...waitingLines(others)]
+      : [],
+    [
+      ``,
+      `Interviews: ${SITE_ORIGIN}/dashboard/interviews`,
+      app.userId ? `Applicant: ${SITE_ORIGIN}/dashboard/users/${app.userId}` : `Applications: ${SITE_ORIGIN}/dashboard/applications-admin?step=SCREENED`,
+    ],
+  );
   return sendEmail({
     to: ADMISSIONS_EMAIL,
-    subject: `[CRI interview] ${kind}${input.by === "admin" && kind === "cancelled" ? " by admissions" : ""} · ${app.studentName || "applicant"} · ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
+    subject: `[CRI interview] ${kind}${input.by === "admin" && kind === "cancelled" ? " by admissions" : ""} · ${app.studentName || "applicant"} · ${formatSlotEn(slot.startsAt, slot.endsAt)}${others.length ? ` · new times needed for ${others.length}` : ""}`,
     text,
     replyTo: app.recipients[0],
     idempotencyKey: key("admissions", kind, app.id, slot.id, bookedKey(slot)),
+  });
+}
+
+/**
+ * Admissions inbox (from the cron): the last open time offered to these applicants now starts within 12 hours, so it
+ * can no longer be booked, and they had not booked. Their interview page says new times will follow. One email per
+ * such time (its key), so the cron's overlapping runs send it once.
+ */
+export async function notifyAdmissionsOffersRunOut(input: { slot: { id: string; startsAt: Date; endsAt: Date }; applicants: WaitingApplicant[] }) {
+  const { slot, applicants } = input;
+  const one = applicants.length === 1;
+  const names = applicants.slice(0, 3).map((applicant) => applicant.name || "applicant").join(", ") + (applicants.length > 3 ? ` +${applicants.length - 3}` : "");
+  const text = lines([
+    `${one ? "An applicant has" : `${applicants.length} applicants have`} no interview time left to book. The last time offered to ${one ? "them" : "each of them"} now starts within 12 hours, so it can no longer be booked, and they had not booked one. Their interview page says new times will follow.`,
+    ``,
+    `Time that ran out: ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
+    ``,
+    ...waitingLines(applicants),
+    ``,
+    `Interviews: ${SITE_ORIGIN}/dashboard/interviews`,
+  ]);
+  return sendEmail({
+    to: ADMISSIONS_EMAIL,
+    subject: `[CRI interview] offered times ran out · ${names}`,
+    text,
+    idempotencyKey: key("run-out", slot.id),
   });
 }

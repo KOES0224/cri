@@ -25,8 +25,10 @@ const others = (time: Time) => time.alsoOfferedTo.map(entry => `${entry.name}${e
  * send interview link, Send / Resend / Copy link and Change offered times on Applications, and the sheet's move to
  * Passed screening. Lists the bookable open times for the application's program (and any program) by Korea-time day;
  * a time already offered to other applicants says so (the first to book takes it). "Add times" creates pool times with
- * the interviews page's rules and ticks them. A changed link starts from its offered times that are still open; a new
- * one starts with nothing ticked. Nothing is sent without at least one time (the server checks it too).
+ * the interviews page's rules (and, like it, an optional fixed meeting link: prefilled with the last one used when
+ * Google Calendar is not connected, since bookings then get no Meet link) and ticks them. A changed link starts from its
+ * offered times that are still open; a new one starts with nothing ticked. Nothing is sent without at least one time
+ * (the server checks it too).
  */
 export default function OfferTimesDialog({ applicationId, studentName, movesStep, onSubmit, onSkip, onClose }: {
   applicationId: string;
@@ -56,6 +58,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
   const [to, setTo] = useState("12:00");
   const [length, setLength] = useState(30);
   const [gap, setGap] = useState(0);
+  const [meetingUrl, setMeetingUrl] = useState("");
   const [addNote, setAddNote] = useState<{ text: string; ok: boolean } | null>(null);
   const preview = useMemo(() => buildSlots({ date, from, to, length, gap }), [date, from, to, length, gap]);
 
@@ -67,6 +70,8 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
       setData(result.offer);
       setSelected(new Set(result.offer.offeredIds));
       if (!result.offer.times.length) setAddOpen(true);
+      // Without Google, a booking only gets a meeting link from its time: start from the fixed link used last.
+      if (!result.offer.google && result.offer.lastMeetingUrl) setMeetingUrl(result.offer.lastMeetingUrl);
     }).catch(() => { if (live) setLoadError("The interview times could not be loaded."); });
     return () => { live = false; };
   }, [applicationId]);
@@ -146,7 +151,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
     if (busy || !("slots" in preview)) return;
     setBusy("add"); setAddNote(null);
     try {
-      const added = await addInterviewTimes({ date, from, to, length, gap });
+      const added = await addInterviewTimes({ date, from, to, length, gap, meetingUrl });
       if (!added.success) { setAddNote({ text: added.error, ok: false }); return; }
       const fresh = await getInterviewOffer(applicationId);
       if (!fresh.success) { setAddNote({ text: fresh.error, ok: false }); return; }
@@ -219,6 +224,11 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
                       <div><label htmlFor="offer-to" className={ui.label}>To</label><input id="offer-to" type="time" step={300} value={to} onChange={event => setTo(event.target.value)} className={ui.input} /></div>
                       <div><label htmlFor="offer-length" className={ui.label}>Length</label><select id="offer-length" value={length} onChange={event => setLength(Number(event.target.value))} className={`${ui.select} w-full`}>{SLOT_LENGTHS.map(n => <option key={n} value={n}>{n} min</option>)}</select></div>
                       <div><label htmlFor="offer-gap" className={ui.label}>Gap</label><select id="offer-gap" value={gap} onChange={event => setGap(Number(event.target.value))} className={`${ui.select} w-full`}>{SLOT_GAPS.map(n => <option key={n} value={n}>{n === 0 ? "None" : `${n} min`}</option>)}</select></div>
+                    </div>
+                    <div>
+                      <label htmlFor="offer-link-fixed" className={ui.label}>Fixed meeting link (optional)</label>
+                      <input id="offer-link-fixed" type="url" inputMode="url" value={meetingUrl} onChange={event => setMeetingUrl(event.target.value)} placeholder={data.google ? "https://… (leave empty for Google Meet)" : "https://… (Zoom or another meeting link)"} className={ui.input} />
+                      <p className={`mt-1 text-[11px] ${data.google ? "text-slate-400" : "text-amber-700"}`}>{data.google ? "Google Calendar is connected: a booking gets a Google Meet link unless you give a fixed link." : "Google Calendar is not connected, so bookings get no Meet link: give a fixed meeting link here, or send one to the applicant yourself."}</p>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs text-slate-500" aria-live="polite">

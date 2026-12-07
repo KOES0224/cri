@@ -2,12 +2,12 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin";
 import { countSteps } from "@/lib/application-pipeline";
-import { upcomingInterviews } from "@/lib/interviews";
+import { applicationsWaitingForTimes, upcomingInterviews, type WaitingForTimes } from "@/lib/interviews";
 
 export async function getAdminOverview() {
   await requireAdmin();
   const now = new Date();
-  const [stepRows, started, inquiries, published, reminders, applications, activity, followups, overduePayments, interviews] = await Promise.all([
+  const [stepRows, started, inquiries, published, reminders, applications, activity, followups, overduePayments, interviews, waitingForTimes] = await Promise.all([
     prisma.application.groupBy({ by: ["status", "stage"], _count: { _all: true } }),
     countStartedDrafts(),
     prisma.lead.count({ where: { status: "NEW" } }),
@@ -18,9 +18,14 @@ export async function getAdminOverview() {
     prisma.notification.findMany({ take: 20, where: { isRead: false }, orderBy: [{ dueDate: "asc" }, { id: "asc" }], select: { id: true, dueDate: true, message: true, leadId: true, userId: true, lead: { select: { name: true } }, user: { select: { name: true, email: true } } } }),
     prisma.application.findMany({ take: 6, where: { stage: "PAYMENT", status: "ACCEPTED", paymentDeadline: { lt: now } }, orderBy: { paymentDeadline: "asc" }, select: { id: true, paymentDeadline: true, user: { select: { id: true, name: true, email: true } }, program: { select: { title: true } } } }),
     upcomingInterviews(7, now),
+    // Applicants at Passed screening with nothing to book: admissions has to send them times.
+    applicationsWaitingForTimes({}, now).catch((error): WaitingForTimes[] => {
+      console.error("[overview] waiting-for-times check failed:", error instanceof Error ? error.message : error);
+      return [];
+    }),
   ]);
   const steps = countSteps(stepRows.map((row) => ({ status: row.status, stage: row.stage, count: row._count._all })));
-  return { steps, started, inquiries, published, reminders, applications, activity, followups, overduePayments, interviews };
+  return { steps, started, inquiries, published, reminders, applications, activity, followups, overduePayments, interviews, waitingForTimes };
 }
 
 /* ------------------------------------------------------------------------------------------------------------------

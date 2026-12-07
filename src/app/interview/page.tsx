@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { COMPANY } from "@/lib/company";
 import { getDictionary, getLocale } from "@/i18n";
 import { stepOf } from "@/lib/application-pipeline";
-import { applicantCanChange } from "@/lib/interview-slots";
+import { applicantCanChange, canRebookAfterCancel } from "@/lib/interview-slots";
 import { INTERVIEW_COOKIE, inviteRef, pickInviteToken, readInviteTokens } from "@/lib/interview-link";
 import { activeInvite, loadInterviewApplication, openSlotsFor } from "@/lib/interviews";
 import InterviewPicker from "./InterviewPicker";
@@ -24,7 +24,8 @@ type StateKey = "invalid" | "missing" | "replaced" | "interviewed" | "decided" |
  * token in a cookie and lands here as /interview?v=<ref> (src/lib/interview-link.ts), so the address never holds the
  * token. Shows the times admissions offered with this link that are still open, or the booked one with "Add to
  * calendar", "Change time" (to another offered time, until 6 hours before) and cancel. When none of the offered times
- * is open any more, it says admissions will send new ones. Rules: src/lib/interviews.ts.
+ * is open any more, it says admissions will send new ones; cancelling when nothing could be booked again (no other
+ * open time, and the booked one within 12 hours) says so before and after. Rules: src/lib/interviews.ts.
  */
 export default async function InterviewPage({ searchParams }: { searchParams: Promise<{ v?: string | string[]; link?: string | string[] }> }) {
   const query = await searchParams;
@@ -70,6 +71,7 @@ export default async function InterviewPage({ searchParams }: { searchParams: Pr
   // The cron moves the step a few minutes after the end; until then the page already says it is over.
   if (held && held.endsAt.getTime() <= now.getTime()) return state("interviewed");
   const firstName = (typeof app.form.studentFirstName === "string" ? app.form.studentFirstName.trim() : "") || (app.accountName?.trim().split(/\s+/)[0] ?? "");
+  const others = open.filter(slot => slot.id !== held?.id);
 
   return shell(
     <InterviewPicker
@@ -77,8 +79,8 @@ export default async function InterviewPage({ searchParams }: { searchParams: Pr
       locale={locale}
       firstName={firstName}
       programTitle={app.programTitle}
-      booking={held ? { id: held.id, startsAt: held.startsAt.toISOString(), endsAt: held.endsAt.toISOString(), meetingLink: held.meetingUrl || held.meetLink || null, changeable: applicantCanChange(held.startsAt, now) } : null}
-      slots={open.filter(slot => slot.id !== held?.id).map(slot => ({ id: slot.id, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() }))}
+      booking={held ? { id: held.id, startsAt: held.startsAt.toISOString(), endsAt: held.endsAt.toISOString(), meetingLink: held.meetingUrl || held.meetLink || null, changeable: applicantCanChange(held.startsAt, now), rebookable: canRebookAfterCancel({ otherOpenTimes: others.length, booked: held, offeredIds: invite.slotIds, now }) } : null}
+      slots={others.map(slot => ({ id: slot.id, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() }))}
     />,
   );
 }

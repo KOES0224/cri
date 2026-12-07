@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CalendarCheck, CalendarClock, CalendarX2, Copy, ExternalLink, Mail, Send } from "lucide-react";
 import { cancelInterviewBooking } from "@/app/actions/adminApplications";
 import type { PipelineStep } from "@/lib/application-pipeline";
+import type { CancelEmail } from "@/lib/interviews";
 import { formatKST } from "@/lib/formatKST";
 import { ui } from "../_components/admin-ui";
 import type { AdminApplicationRow } from "./ApplicationsTable";
@@ -15,6 +16,14 @@ const dangerSmall = ui.btnSmall.replace("border-slate-200", "border-rose-200").r
 const wrappingSmall = ui.btnSmall.replace("whitespace-nowrap", "text-left");
 
 const times = (n: number) => `${n} time${n === 1 ? "" : "s"}`;
+
+/** After admissions cancels a booking: what the applicant was told (src/lib/interviews.ts CancelEmail). */
+export const CANCELLED: Record<CancelEmail, string> = {
+  chooseAgain: "Booking cancelled; the applicant was emailed to choose another of their offered times.",
+  newTimesFollow: "Booking cancelled. None of the applicant's offered times is open any more, so they were told new times will follow: send them with Change offered times.",
+  failed: "Booking cancelled, but the email to the applicant did not go out: let them know yourself.",
+  none: "Booking cancelled. The application is not at Passed screening, so the applicant was not emailed.",
+};
 
 /**
  * Interview column of the admin list: the scheduling link with the times it offers, and the booking, with the actions
@@ -48,11 +57,11 @@ export default function InterviewCell({ app, step, disabled, onChanged, onNotice
   });
 
   const cancelBooking = () => run(async () => {
-    if (!slot || !window.confirm(`Cancel the interview booked for ${when}? The time becomes free again for anyone else it is offered to, and it is taken off this applicant's offered times. The applicant is emailed to choose another offered time (or told new times will follow).`)) return;
+    if (!slot || !window.confirm(`Cancel the interview booked for ${when}? The time becomes free again for anyone else it is offered to, and it is taken off this applicant's offered times. The applicant is emailed to choose another offered time (or told new times will follow when none is open).`)) return;
     const result = await cancelInterviewBooking(app.id);
     if (!result.success) { notify(result.error, false); return; }
-    notify("Booking cancelled; the applicant was emailed to choose another time.", true);
-    onChanged({ interview: { ...app.interview, slot: null } });
+    notify(CANCELLED[result.email], result.email !== "failed");
+    onChanged({ interview: { ...app.interview, slot: null, offered: result.offered, offeredOpen: result.offeredOpen } });
   });
 
   const meeting = slot?.meetingLink && <a href={slot.meetingLink} target="_blank" rel="noopener noreferrer" className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline">Meeting link<ExternalLink className="h-3 w-3" aria-hidden="true" /></a>;

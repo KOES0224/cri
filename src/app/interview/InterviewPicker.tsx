@@ -8,7 +8,9 @@ import { getDictionary, type Locale } from "@/i18n/config";
 import { formatKstDayEn, formatKstDayKo, formatKstRangeKo, formatSlotEn, formatSlotKo, kstDateKey, kstTime } from "@/lib/interview-slots";
 
 type Slot = { id: string; startsAt: string; endsAt: string };
-type Booking = Slot & { meetingLink: string | null; changeable: boolean };
+/** `rebookable`: after cancelling, something could be booked again (another offered time, or this one, 12+ hours ahead). */
+type Booking = Slot & { meetingLink: string | null; changeable: boolean; rebookable: boolean };
+type Flash = "booked" | "moved" | "cancelled" | null;
 
 /** The visitor's own clock for a time, when it differs from Korea time ("Tue, Dec 15, 8:00 PM–8:30 PM"). */
 function localRange(start: Date, end: Date, zone: string | null, locale: Locale): string | null {
@@ -35,7 +37,8 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   const [changing, setChanging] = useState(false);
   const [busy, setBusy] = useState<"book" | "cancel" | null>(null);
   const [error, setError] = useState("");
-  const [flash, setFlash] = useState("");
+  // A key, not the text: what "cancelled" says depends on whether the page then has times to choose from.
+  const [flash, setFlash] = useState<Flash>(null);
 
   useEffect(() => {
     try {
@@ -68,7 +71,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
 
   async function confirm() {
     if (!selected) { setError(t.selectFirst); return; }
-    setBusy("book"); setError(""); setFlash("");
+    setBusy("book"); setError(""); setFlash(null);
     try {
       const result = await bookInterviewTime(inviteRef, selected, zone);
       if (!result.ok) {
@@ -77,7 +80,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
         if (result.code === "slotTaken" || result.code === "notOffered") router.refresh();
         return;
       }
-      setFlash(result.changed ? t.moved : t.booked);
+      setFlash(result.changed ? "moved" : "booked");
       setChanging(false);
       setSelected(null);
       router.refresh();
@@ -86,19 +89,20 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   }
 
   async function cancel() {
-    if (!window.confirm(t.cancelConfirm)) return;
-    setBusy("cancel"); setError(""); setFlash("");
+    // Between 12 and 6 hours before, with no other offered time open, nothing can be booked again after cancelling.
+    if (!window.confirm(booking?.rebookable === false ? t.cancelConfirmNoTimes : t.cancelConfirm)) return;
+    setBusy("cancel"); setError(""); setFlash(null);
     try {
       const result = await cancelInterviewTime(inviteRef);
       if (!result.ok) { setError(t.errors[result.code] ?? t.errors.failed); return; }
-      setFlash(t.cancelled);
+      setFlash("cancelled");
       setChanging(false);
       router.refresh();
     } catch { setError(t.errors.failed); }
     finally { setBusy(null); }
   }
 
-  const flashBox = flash && <p role="status" className="mt-5 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{flash}</p>;
+  const flashBox = (noTimes = false) => flash && <p role="status" className="mt-5 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{flash === "booked" ? t.booked : flash === "moved" ? t.moved : noTimes ? t.cancelledNoTimes : t.cancelled}</p>;
   const errorBox = error && <p role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</p>;
 
   if (booking && !changing) {
@@ -107,7 +111,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
     return <>
       <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{t.bookedTitle}</h1>
       <p className="mt-2 text-slate-600">{t.bookedIntro(programTitle)}</p>
-      {flashBox}
+      {flashBox(!booking.rebookable)}
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <dl className="space-y-4">
           <div>
@@ -122,7 +126,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
         </dl>
         <div className="mt-6 flex flex-wrap gap-2">
           <a href={`/interview/calendar?v=${encodeURIComponent(inviteRef)}`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"><CalendarPlus className="h-4 w-4" aria-hidden="true" />{t.addToCalendar}</a>
-          {booking.changeable && <button type="button" onClick={() => { setChanging(true); setFlash(""); setError(""); }} disabled={busy !== null} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50">{t.change}</button>}
+          {booking.changeable && <button type="button" onClick={() => { setChanging(true); setFlash(null); setError(""); }} disabled={busy !== null} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50">{t.change}</button>}
           {booking.changeable && <button type="button" onClick={() => void cancel()} disabled={busy !== null} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50">{busy === "cancel" ? t.cancelling : t.cancelBooking}</button>}
         </div>
         <p className="mt-4 text-sm text-slate-500">{booking.changeable ? t.changeUntil : t.tooLateToChange}</p>
@@ -136,7 +140,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   if (!changing && slots.length === 0) {
     return <>
       <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{t.noTimesTitle}</h1>
-      {flashBox}
+      {flashBox(true)}
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <p className="text-slate-700">{t.noTimesBody}</p>
         {errorBox}
@@ -147,7 +151,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   return <>
     <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{changing ? t.change : t.title}</h1>
     {!changing && <p className="mt-2 text-slate-600">{t.intro(firstName, programTitle)}</p>}
-    {flashBox}
+    {flashBox()}
     <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
       <p className="text-sm text-slate-600">{t.timesInKorea}{zone && <span className="block text-slate-500">{t.localNote(zone)}</span>}</p>
       {slots.length === 0 ? <p className="mt-6 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noOtherTimes}</p> : (

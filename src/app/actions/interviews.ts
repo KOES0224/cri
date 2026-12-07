@@ -7,8 +7,8 @@ import { authOptions } from "@/lib/auth";
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
 import { allowRequest } from "@/lib/request-limit";
-import { SLOT_GAPS, SLOT_LENGTHS, validTimeZone } from "@/lib/interview-slots";
-import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validSlotId, type BookingCode, type CancelCode } from "@/lib/interviews";
+import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl, validTimeZone } from "@/lib/interview-slots";
+import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validSlotId, type BookingCode, type CancelCode, type CancelEmail } from "@/lib/interviews";
 import { INTERVIEW_COOKIE, pickInviteToken, readInviteTokens, validInviteRef } from "@/lib/interview-link";
 
 /* Admin: interview times (/dashboard/interviews). */
@@ -34,14 +34,10 @@ export async function createInterviewSlots(_previous: SlotFormState, form: FormD
   if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { error: "Choose a gap between interviews." };
   const programId = field(form, "programId") || null;
   if (programId && !(await prisma.program.findUnique({ where: { id: programId }, select: { id: true } }))) return { error: "That program no longer exists." };
-  const meetingUrl = field(form, "meetingUrl") || null;
-  if (meetingUrl) {
-    let ok = false;
-    try { ok = meetingUrl.length <= 500 && new URL(meetingUrl).protocol === "https:"; } catch {}
-    if (!ok) return { error: "The meeting link must be a full https:// address." };
-  }
+  const meeting = checkMeetingUrl(field(form, "meetingUrl"));
+  if (!meeting.ok) return { error: meeting.error };
   const note = field(form, "note").slice(0, 500) || null;
-  const result = await createSlots({ date: field(form, "date"), from: field(form, "from"), to: field(form, "to"), length, gap, programId, meetingUrl, note, createdBy: adminId });
+  const result = await createSlots({ date: field(form, "date"), from: field(form, "from"), to: field(form, "to"), length, gap, programId, meetingUrl: meeting.url, note, createdBy: adminId });
   if (!result.ok) return { error: result.error };
   refreshInterviewViews();
   return { ok: true, created: result.created };
@@ -57,8 +53,11 @@ export async function deleteInterviewSlot(slotId: string): Promise<{ success: bo
   return { success: true };
 }
 
-/** Cancels the booking on a time (taken off that applicant's offered times); they are emailed to choose another one. */
-export async function cancelSlotBooking(slotId: string): Promise<{ success: boolean; error?: string }> {
+/**
+ * Cancels the booking on a time (taken off that applicant's offered times); they are emailed to choose another one, or
+ * told new times will follow when none is open (`email`, src/lib/interviews.ts CancelEmail).
+ */
+export async function cancelSlotBooking(slotId: string): Promise<{ success: boolean; error?: string; email?: CancelEmail }> {
   let name: string;
   try { await requireAdmin(); name = (await getServerSession(authOptions))?.user.name || "Administrator"; } catch { return { success: false, error: "Administrator access required." }; }
   if (!validSlotId(slotId)) return { success: false, error: "Unknown time." };
@@ -68,7 +67,7 @@ export async function cancelSlotBooking(slotId: string): Promise<{ success: bool
   if (!result.ok) return { success: false, error: result.code === "started" ? "This interview has already started." : result.code === "noBooking" ? "Nobody has booked this time. Refresh the page." : "The booking could not be cancelled." };
   refreshInterviewViews();
   revalidatePath("/dashboard", "layout");
-  return { success: true };
+  return { success: true, email: result.email };
 }
 
 /*
@@ -116,6 +115,7 @@ export async function cancelInterviewTime(ref: string): Promise<{ ok: true } | {
   if (!token) return { ok: false, code: "invalidLink" };
   if (!(await allowed(token))) return { ok: false, code: "rate" };
   const result = await cancelBookingByToken(token);
-  if (result.ok) refreshInterviewViews();
-  return result;
+  if (!result.ok) return result;
+  refreshInterviewViews();
+  return { ok: true };
 }

@@ -951,8 +951,11 @@ export const en = {
     keep: "Keep my current time",
     cancelBooking: "Cancel this booking",
     cancelConfirm: "Cancel your interview booking? You can choose another time afterwards.",
+    /** Cancelling when nothing could be booked again: no other offered time is open and this one is within 12 hours. */
+    cancelConfirmNoTimes: "Cancel your interview booking? There is no other time you can choose right now. If you cancel, admissions will email you new times.",
     cancelling: "Cancelling…",
     cancelled: "Your booking was cancelled. You can choose another time below.",
+    cancelledNoTimes: "Your booking was cancelled. Admissions will email you new times to choose from.",
     booked: "Booked. A confirmation email is on its way.",
     moved: "Your interview time was changed. A confirmation email is on its way.",
     when: "When",

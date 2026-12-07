@@ -9,7 +9,7 @@ import DraftsTable from "./DraftsTable";
 import { ui } from "../_components/admin-ui";
 import { PIPELINE_STEPS, STEP_META, countSteps, isPipelineStep, stepWhere, type PipelineStep } from "@/lib/application-pipeline";
 import { countStartedDrafts, getStartedDrafts } from "@/lib/admin-overview";
-import { completePastInterviews, interviewInfoFor, parseApplicationForm, studentNameOf } from "@/lib/interviews";
+import { applicationsWaitingForTimes, completePastInterviews, interviewInfoFor, parseApplicationForm, studentNameOf } from "@/lib/interviews";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +22,11 @@ function legacyTab(status: string | undefined): Tab {
   return status === "PENDING" ? "APPLIED" : status === "ACCEPTED" ? "OFFERED" : status === "REJECTED" ? "NOT_ACCEPTED" : "";
 }
 
-export default async function AdminApplicationsPage({ searchParams }: { searchParams: Promise<{ q?: string; step?: string; status?: string; program?: string; page?: string }> }) {
+/**
+ * Applications by step, with search and a program filter. On Passed screening, `needs=times` keeps only the applicants
+ * who have nothing to book (no link yet, or all offered times taken or passed): admissions sends them new times.
+ */
+export default async function AdminApplicationsPage({ searchParams }: { searchParams: Promise<{ q?: string; step?: string; status?: string; program?: string; page?: string; needs?: string }> }) {
   await requireAdmin();
   // Interviews whose time has passed move to "Interview done" before the list is read (the cron does it too).
   await completePastInterviews().catch(error => console.error("[applications] interview completion failed:", error instanceof Error ? error.message : error));
@@ -31,6 +35,7 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
   const tab: Tab = params.step === "started" ? "started" : isPipelineStep(params.step) ? params.step : legacyTab(params.status);
   const programId = typeof params.program === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(params.program) ? params.program : "";
   const page = Math.max(1, Math.min(10000, Number.parseInt(params.page || "1", 10) || 1));
+  const needsTimes = tab === "SCREENED" && params.needs === "times";
   const base: Prisma.ApplicationWhereInput = {
     ...(programId ? { programId } : {}),
     ...(q ? { OR: [{ user: { name: { contains: q, mode: "insensitive" } } }, { user: { email: { contains: q, mode: "insensitive" } } }, { user: { studentCode: { contains: q, mode: "insensitive" } } }, { program: { title: { contains: q, mode: "insensitive" } } }, { content: { contains: q, mode: "insensitive" } }] } : {}),
@@ -61,9 +66,12 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
     const drafts = await getStartedDrafts({ q, programId }, DRAFT_LIMIT);
     content = <DraftsTable drafts={drafts} total={startedCount} limit={DRAFT_LIMIT} />;
   } else {
+    // Passed screening: who has nothing to book (null when the interview tables cannot be read).
+    const waiting = tab === "SCREENED" ? await applicationsWaitingForTimes({ where: base }).catch(error => { console.error("[applications] waiting-for-times check failed:", error instanceof Error ? error.message : error); return null; }) : null;
+    const listWhere: Prisma.ApplicationWhereInput = needsTimes && waiting ? { AND: [where, { id: { in: waiting.map(item => item.applicationId) } }] } : where;
     const [applications, filtered] = await Promise.all([
-      prisma.application.findMany({ where, take: PAGE_SIZE, skip: (page - 1) * PAGE_SIZE, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, status: true, stage: true, updatedAt: true, createdAt: true, content: true, interviewDate: true, user: { select: { id: true, name: true, email: true, image: true, studentCode: true, role: true } }, studentId: true, student: { select: { id: true, name: true, studentCode: true } }, program: { select: { id: true, title: true } }, steps: { orderBy: { order: "asc" }, select: { id: true, title: true, status: true, order: true } } } }),
-      prisma.application.count({ where }),
+      prisma.application.findMany({ where: listWhere, take: PAGE_SIZE, skip: (page - 1) * PAGE_SIZE, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, status: true, stage: true, updatedAt: true, createdAt: true, content: true, interviewDate: true, user: { select: { id: true, name: true, email: true, image: true, studentCode: true, role: true } }, studentId: true, student: { select: { id: true, name: true, studentCode: true } }, program: { select: { id: true, title: true } }, steps: { orderBy: { order: "asc" }, select: { id: true, title: true, status: true, order: true } } } }),
+      prisma.application.count({ where: listWhere }),
     ]);
     const interviews = await interviewInfoFor(applications.map(app => app.id));
     const rows: AdminApplicationRow[] = applications.map(({ content: raw, ...app }) => {
@@ -86,9 +94,20 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
         },
       };
     });
+    const needBar = waiting && (needsTimes || waiting.length > 0) && (
+      <div role="status" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-sm text-amber-900">
+        <span>{!needsTimes
+          ? `${waiting.length === 1 ? "1 applicant here has" : `${waiting.length} applicants here have`} nothing to book: no link yet, or all offered times taken or passed.`
+          : waiting.length
+            ? `Showing the ${waiting.length === 1 ? "applicant" : `${waiting.length} applicants`} with nothing to book: no link yet, or all offered times taken or passed. Their page says new times will follow; send them with Change offered times (or Send link).`
+            : "Nobody at Passed screening is waiting for interview times."}</span>
+        <Link href={query({ step: "SCREENED", ...(needsTimes ? {} : { needs: "times" }) })} prefetch={false} className="font-semibold underline">{needsTimes ? "Show all at Passed screening" : "Show only these"}</Link>
+      </div>
+    );
     content = <>
+      {needBar}
       <ApplicationsTable initialApplications={rows} />
-      <ListPagination page={page} pageSize={PAGE_SIZE} total={filtered} pathname="/dashboard/applications-admin" query={Object.fromEntries(Object.entries({ q, step: tab, program: programId }).filter(([, value]) => value))} />
+      <ListPagination page={page} pageSize={PAGE_SIZE} total={filtered} pathname="/dashboard/applications-admin" query={Object.fromEntries(Object.entries({ q, step: tab, program: programId, needs: needsTimes ? "times" : "" }).filter(([, value]) => value))} />
     </>;
   }
 
@@ -109,6 +128,7 @@ export default async function AdminApplicationsPage({ searchParams }: { searchPa
     <section className={`${ui.card} overflow-hidden`}>
       <form action="/dashboard/applications-admin" className={ui.toolbar}>
         {tab && <input type="hidden" name="step" value={tab} />}
+        {needsTimes && <input type="hidden" name="needs" value="times" />}
         <div className={ui.searchField}><label htmlFor="application-search" className={ui.label}>Search</label><input id="application-search" name="q" defaultValue={q} placeholder="Name, email, student code or program" className={ui.input} /></div>
         <div className={ui.field}><label htmlFor="application-program" className={ui.label}>Program</label><select id="application-program" name="program" defaultValue={programId} className={`${ui.select} w-72`}><option value="">All programs</option>{programs.map(program => <option key={program.id} value={program.id}>{program.title}</option>)}</select></div>
         <button className={ui.btnPrimary}>Search</button>

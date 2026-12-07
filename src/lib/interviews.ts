@@ -9,8 +9,8 @@ import { BOOKING_LEAD_MS, MAX_OFFERED_TIMES, REMINDER_MIN_LEAD_MS, REMINDER_WIND
 import { RELEASED_SLOT } from "@/lib/interview-rules";
 import { validInviteToken } from "@/lib/interview-link";
 import { buildIcs } from "@/lib/ics";
-import { cancelInterviewEvent, createInterviewEvent, moveInterviewEvent } from "@/lib/google-calendar";
-import { notifyAdmissionsInterview, sendInterviewBookedMail, sendInterviewCancelledMail, sendInterviewInviteMail, sendInterviewReminderMail, type InterviewMailApp, type InterviewMailSlot } from "@/lib/interview-mail";
+import { cancelInterviewEvent, createInterviewEvent, googleCalendarConfigured, moveInterviewEvent } from "@/lib/google-calendar";
+import { notifyAdmissionsInterview, notifyAdmissionsOffersRunOut, sendInterviewBookedMail, sendInterviewCancelledMail, sendInterviewInviteMail, sendInterviewReminderMail, type InterviewMailApp, type InterviewMailSlot } from "@/lib/interview-mail";
 
 /**
  * In-house interview scheduling (a small Calendly):
@@ -26,10 +26,13 @@ import { notifyAdmissionsInterview, sendInterviewBookedMail, sendInterviewCancel
  *    time) or cancel until 6 hours before. Booking claims the slot with one conditional update, so two people can never
  *    hold the same time, and an application holds at most one slot (unique applicationId). After the commit (best
  *    effort): a Google Calendar event with a Meet link (or the slot's fixed link), a confirmation email (with an .ics
- *    file when Google did not send an invitation) and a note to admissions.
+ *    file when Google did not send an invitation) and a note to admissions, which also names the other applicants
+ *    that time was the last open one for.
  * 4. Every 15 minutes (/api/cron/interviews), and whenever an admin opens Applications or Interviews: applications
  *    whose booked interview has ended move to Interview done (actor "Automatic"), and bookings made more than a day
- *    ahead get one reminder about 24 hours before.
+ *    ahead get one reminder about 24 hours before. The cron also tells admissions about applicants whose last open
+ *    offered time just passed the 12-hour line without a booking. Everyone waiting for times is listed on the
+ *    Interviews page, the admin overview and Applications (Passed screening, "need times").
  * Step changes made by admins release or keep bookings by the rules in src/lib/interview-rules.ts.
  */
 
@@ -110,27 +113,37 @@ export async function activeInvite(applicationId: string) {
 /**
  * Saves the times offered to an application on its scheduling link (ids already checked with checkOfferedTimes). The
  * live link keeps its token, so emails sent earlier keep working, and gets the new selection in place of the old one;
- * a new link is made only when none is live. `sentTo` stays empty until an email with it went out.
+ * a new link is made only when none is live. `sentTo` stays empty until an email with it went out. `previous`: what the
+ * live link offered before and whether an email with it had gone out (null for a new link).
  */
-export async function createInvite(applicationId: string, slotIds: string[], options: { createdBy?: string | null } = {}): Promise<{ token: string; url: string; created: boolean }> {
+export async function createInvite(applicationId: string, slotIds: string[], options: { createdBy?: string | null } = {}): Promise<{ token: string; url: string; created: boolean; previous: { slotIds: string[]; emailed: boolean } | null }> {
   const offered = Array.from(new Set(slotIds));
   if (!offered.length) throw new Error(NO_TIMES_CHOSEN);
   const result = await prisma.$transaction(async (tx) => {
-    // One at a time per application, so two clicks never leave two live links.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`interview-invite:${applicationId}`}))`;
+    // The application row is locked as bookSlot and cancelBooking lock it: changes of the offered times run one at a
+    // time (two clicks never leave two live links) and never interleave with a booking, which reads the list under
+    // the same lock.
+    const app = await lockApplication(tx, applicationId);
+    if (!app) throw new Error("Application not found.");
+    if (stepOf(app.status, app.stage) !== "SCREENED") throw new Error("Move the application to Passed screening first.");
     const [live, ...older] = await tx.interviewInvite.findMany({ where: { applicationId, revokedAt: null }, orderBy: { sentAt: "desc" } });
     // Should more than one link ever be live, the older ones stop, so the applicant has one list of times.
     if (older.length) await tx.interviewInvite.updateMany({ where: { token: { in: older.map((invite) => invite.token) } }, data: { revokedAt: new Date() } });
     if (live) {
       await tx.interviewInvite.update({ where: { token: live.token }, data: { slotIds: offered } });
-      return { token: live.token, created: false };
+      return { token: live.token, created: false, previous: { slotIds: live.slotIds, emailed: Boolean(live.sentTo) } };
     }
     const token = newInviteToken();
     await tx.interviewInvite.create({ data: { token, applicationId, sentTo: null, sentAt: new Date(), createdBy: options.createdBy ?? null, slotIds: offered } });
-    return { token, created: true };
+    return { token, created: true, previous: null };
   });
   return { ...result, url: interviewUrl(result.token) };
 }
+
+const sameSet = (a: string[], b: string[]) => {
+  const left = new Set(a), right = new Set(b);
+  return left.size === right.size && Array.from(left).every((id) => right.has(id));
+};
 
 async function requireScreened(applicationId: string): Promise<InterviewApplication> {
   const app = await loadInterviewApplication(applicationId);
@@ -172,7 +185,9 @@ export async function ensureInvite(applicationId: string, slotIds: unknown, crea
 
 /**
  * Emails the scheduling link with the times offered (the live link with its new set of times, or a new link when
- * there is none). `sentTo` and `sentAt` are written only once the email went out, so the admin list never shows a link
+ * there is none). The first email with a link is the invitation (screening passed, congratulations); once one went out,
+ * later emails with the same link only give the times again, as new times replacing the earlier ones when the set
+ * changed. `sentTo` and `sentAt` are written only once the email went out, so the admin list never shows a link
  * as emailed when the send failed ("Link made, not emailed"); the offered times are saved either way.
  */
 export async function sendInvite(applicationId: string, slotIds: unknown, options: { createdBy?: string | null } = {}): Promise<{ token: string; url: string; recipients: string[]; sent: boolean; error?: string; offered: number; dropped: number }> {
@@ -181,8 +196,9 @@ export async function sendInvite(applicationId: string, slotIds: unknown, option
   if (!offer.ok) throw new Error(offer.error);
   const recipients = applicantRecipients(app);
   if (!recipients.length) throw new Error("This application has no valid email address. Use Copy link and send it another way.");
-  const { token, url } = await createInvite(applicationId, offer.ids, { createdBy: options.createdBy });
-  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots });
+  const { token, url, previous } = await createInvite(applicationId, offer.ids, { createdBy: options.createdBy });
+  const followUp = previous?.emailed ? { newTimes: !sameSet(previous.slotIds, offer.ids) } : null;
+  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots, followUp });
   if (mail.sent) await prisma.interviewInvite.updateMany({ where: { token }, data: { sentAt: new Date(), sentTo: recipients.join(", ") } });
   return { token, url, recipients, sent: mail.sent, error: mail.error, offered: offer.ids.length, dropped: offer.dropped };
 }
@@ -248,15 +264,19 @@ export type InterviewOffer = {
   offeredIds: string[];
   /** Bookable open times: not booked, more than 12 hours ahead, this program's or any program's. */
   times: Array<{ id: string; startsAt: Date; endsAt: Date; programId: string | null; note: string | null; alsoOfferedTo: OfferedTo[] }>;
+  /** For "Add times": whether bookings get a Google Meet link by themselves, and the fixed meeting link used last. */
+  google: boolean;
+  lastMeetingUrl: string | null;
 };
 
 export async function interviewOfferFor(applicationId: string, now = new Date()): Promise<InterviewOffer | null> {
   const app = await loadInterviewApplication(applicationId);
   if (!app) return null;
-  const [invite, held, pool] = await Promise.all([
+  const [invite, held, pool, lastFixed] = await Promise.all([
     activeInvite(applicationId),
     prisma.interviewSlot.findUnique({ where: { applicationId }, select: { startsAt: true, endsAt: true } }),
     prisma.interviewSlot.findMany({ where: openSlotWhere(app.programId, now), orderBy: { startsAt: "asc" }, take: 500, select: { id: true, startsAt: true, endsAt: true, programId: true, note: true } }),
+    prisma.interviewSlot.findFirst({ where: { meetingUrl: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { meetingUrl: true } }),
   ]);
   const others = await offeredElsewhere(pool.map((slot) => slot.id), applicationId);
   const open = new Set(pool.map((slot) => slot.id));
@@ -269,6 +289,8 @@ export async function interviewOfferFor(applicationId: string, now = new Date())
     booked: held,
     offeredIds: invite ? Array.from(new Set(invite.slotIds)).filter((id) => open.has(id)) : [],
     times: pool.map((slot) => ({ ...slot, alsoOfferedTo: others.get(slot.id) ?? [] })),
+    google: googleCalendarConfigured(),
+    lastMeetingUrl: lastFixed?.meetingUrl ?? null,
   };
 }
 
@@ -338,7 +360,7 @@ async function lockApplication(tx: Prisma.TransactionClient, id: string): Promis
   return rows[0] ?? null;
 }
 
-type SlotRow = { id: string; startsAt: Date; endsAt: Date; meetingUrl: string | null; meetLink: string | null; calendarEventId: string | null; bookedAt: Date | null; bookedTimeZone: string | null };
+type SlotRow = { id: string; startsAt: Date; endsAt: Date; programId: string | null; meetingUrl: string | null; meetLink: string | null; calendarEventId: string | null; bookedAt: Date | null; bookedTimeZone: string | null };
 
 function meetingLinkOf(slot: { meetingUrl: string | null; meetLink: string | null }): string | null {
   return slot.meetingUrl || slot.meetLink || null;
@@ -371,10 +393,14 @@ export async function bookSlot(token: string, slotId: string, options: { now?: D
   let outcome: { app: LockedApplication; slot: SlotRow; previous: SlotRow | null; unchanged: boolean };
   try {
     outcome = await prisma.$transaction(async (tx) => {
-      const invite = await tx.interviewInvite.findUnique({ where: { token } });
-      if (!invite || invite.revokedAt) throw new Refused("linkInactive");
-      const app = await lockApplication(tx, invite.applicationId);
+      const link = await tx.interviewInvite.findUnique({ where: { token }, select: { applicationId: true, revokedAt: true } });
+      if (!link || link.revokedAt) throw new Refused("linkInactive");
+      const app = await lockApplication(tx, link.applicationId);
       if (!app) throw new Refused("linkInactive");
+      // Read again under the lock: admissions changes the offered times (createInvite) and cancels bookings (which takes
+      // the time off the offer) under the same lock, so this is the committed list, not one read before such a change.
+      const invite = await tx.interviewInvite.findUnique({ where: { token }, select: { revokedAt: true, slotIds: true } });
+      if (!invite || invite.revokedAt) throw new Refused("linkInactive");
       if (stepOf(app.status, app.stage) !== "SCREENED") throw new Refused("notScreened");
       const held = await tx.interviewSlot.findUnique({ where: { applicationId: app.id } });
       if (held?.id === slotId) return { app, slot: held, previous: null, unchanged: true };
@@ -443,7 +469,12 @@ async function afterBooking(applicationId: string, slot: SlotRow, previous: Slot
     const ics = eventId ? null : interviewIcs({ slot: mailSlot, programTitle: app.programTitle, url });
     const before = previous ? { startsAt: previous.startsAt, endsAt: previous.endsAt } : null;
     await sendInterviewBookedMail({ app: mail, slot: mailSlot, url, previous: before, calendarInvite: Boolean(eventId), ics, timeZone });
-    await notifyAdmissionsInterview({ kind: previous ? "changed" : "booked", by: "applicant", app: mail, slot: mailSlot, previous: before });
+    // The time may have been the last open one offered to other applicants: admissions is asked to send them new times.
+    const othersWithoutTimes = await strandedBy(slot, applicationId).catch((error) => {
+      console.error("[interviews] could not check the other applicants offered this time:", error instanceof Error ? error.message : error);
+      return [];
+    });
+    await notifyAdmissionsInterview({ kind: previous ? "changed" : "booked", by: "applicant", app: mail, slot: mailSlot, previous: before, othersWithoutTimes });
     return link;
   } catch (error) {
     console.error("[interviews] after-booking steps failed:", error instanceof Error ? error.message : error);
@@ -452,6 +483,14 @@ async function afterBooking(applicationId: string, slot: SlotRow, previous: Slot
 }
 
 export type CancelCode = "invalidLink" | "linkInactive" | "notScreened" | "noBooking" | "tooLateToChange" | "started" | "failed";
+/**
+ * What the cancellation email told the applicant: "chooseAgain" (the link, to choose another offered time that is
+ * open), "newTimesFollow" (none is open: admissions will send new times), "none" (no email: the application is not at
+ * Passed screening) or "failed" (the email did not go out).
+ */
+export type CancelEmail = "chooseAgain" | "newTimesFollow" | "none" | "failed";
+/** `offered` / `offeredOpen`: the application's live link after the cancellation (0 when it has none). */
+export type CancelResult = { ok: true; email: CancelEmail; offered: number; offeredOpen: number } | { ok: false; code: CancelCode };
 
 /**
  * Cancels a booking. The applicant (through their link) may do it until 6 hours before; admissions until it starts.
@@ -460,7 +499,7 @@ export type CancelCode = "invalidLink" | "linkInactive" | "notScreened" | "noBoo
  * the offered times, or, when none of them is open, that new times will follow. When admissions cancels, that time is
  * also taken off this applicant's offered times: the email asks them for another one.
  */
-async function cancelBooking(applicationId: string, by: "applicant" | "admin", actorName: string, now: Date): Promise<{ ok: true } | { ok: false; code: CancelCode }> {
+async function cancelBooking(applicationId: string, by: "applicant" | "admin", actorName: string, now: Date): Promise<CancelResult> {
   let outcome: { app: LockedApplication; slot: SlotRow };
   try {
     outcome = await prisma.$transaction(async (tx) => {
@@ -482,32 +521,37 @@ async function cancelBooking(applicationId: string, by: "applicant" | "admin", a
     console.error("[interviews] cancel failed:", error instanceof Error ? error.message : error);
     return { ok: false, code: "failed" };
   }
+  const screened = stepOf(outcome.app.status, outcome.app.stage) === "SCREENED";
+  let email: CancelEmail = screened ? "failed" : "none", offered = 0, offeredOpen = 0;
   try {
-    const screened = stepOf(outcome.app.status, outcome.app.stage) === "SCREENED";
     if (outcome.slot.calendarEventId) await cancelInterviewEvent(outcome.slot.calendarEventId, { notify: screened });
     const app = await loadInterviewApplication(applicationId);
     if (app && screened) {
       const invite = await activeInvite(applicationId);
       const open = invite ? await openSlotsFor(app, invite.slotIds, now) : [];
+      offered = invite ? new Set(invite.slotIds).size : 0;
+      offeredOpen = open.length;
       const mail = mailApp(app);
       const mailSlot: InterviewMailSlot = { id: outcome.slot.id, startsAt: outcome.slot.startsAt, endsAt: outcome.slot.endsAt, bookedAt: outcome.slot.bookedAt, meetingLink: meetingLinkOf(outcome.slot) };
-      await sendInterviewCancelledMail({ app: mail, slot: mailSlot, url: invite && open.length ? interviewUrl(invite.token) : null, by, timeZone: outcome.slot.bookedTimeZone });
+      const chooseUrl = invite && open.length ? interviewUrl(invite.token) : null;
+      const sent = await sendInterviewCancelledMail({ app: mail, slot: mailSlot, url: chooseUrl, by, timeZone: outcome.slot.bookedTimeZone });
+      if (sent.sent) email = chooseUrl ? "chooseAgain" : "newTimesFollow";
       if (by === "applicant") await notifyAdmissionsInterview({ kind: "cancelled", by, app: mail, slot: mailSlot, noTimesLeft: !open.length });
     }
   } catch (error) {
     console.error("[interviews] after-cancel steps failed:", error instanceof Error ? error.message : error);
   }
-  return { ok: true };
+  return { ok: true, email, offered, offeredOpen };
 }
 
-export async function cancelBookingByToken(token: string, now = new Date()): Promise<{ ok: true } | { ok: false; code: CancelCode }> {
+export async function cancelBookingByToken(token: string, now = new Date()): Promise<CancelResult> {
   if (!validInviteToken(token)) return { ok: false, code: "invalidLink" };
   const invite = await prisma.interviewInvite.findUnique({ where: { token } });
   if (!invite || invite.revokedAt) return { ok: false, code: "linkInactive" };
   return cancelBooking(invite.applicationId, "applicant", "Applicant", now);
 }
 
-export async function cancelBookingByAdmin(applicationId: string, actorName: string, now = new Date()): Promise<{ ok: true } | { ok: false; code: CancelCode }> {
+export async function cancelBookingByAdmin(applicationId: string, actorName: string, now = new Date()): Promise<CancelResult> {
   return cancelBooking(applicationId, "admin", actorName, now);
 }
 
@@ -583,25 +627,33 @@ export type InterviewInfo = {
   manualDate: Date | null;
 };
 
+const emptyInfo = (): InterviewInfo => ({ invite: null, slot: null, manualDate: null });
+
 /** Link (with its offered times), booking and hand-set interview date per application (admin list and sheet, applicant dashboards). */
 export async function interviewInfoFor(applicationIds: string[], now = new Date()): Promise<Map<string, InterviewInfo>> {
+  try {
+    return await loadInterviewInfo(applicationIds, now);
+  } catch (error) {
+    // Fail soft: dashboards keep working without interview details if the interview tables are ever missing (every
+    // build runs prisma db push on the live database, and an older branch's build drops new tables while they are empty).
+    console.error("[interviews] interview details unavailable:", error instanceof Error ? error.message : error);
+    return new Map(applicationIds.map((id) => [id, emptyInfo()]));
+  }
+}
+
+/** interviewInfoFor without the fail-soft: throws when the interview tables cannot be read. */
+async function loadInterviewInfo(applicationIds: string[], now: Date): Promise<Map<string, InterviewInfo>> {
   const map = new Map<string, InterviewInfo>();
   if (!applicationIds.length) return map;
-  for (const id of applicationIds) map.set(id, { invite: null, slot: null, manualDate: null });
-  // Fail soft: dashboards keep working without interview details if the interview tables are ever missing (every build
-  // runs prisma db push on the live database, and an older branch's build drops new tables while they are empty).
-  const unavailable = (error: unknown) => {
-    console.error("[interviews] interview details unavailable:", error instanceof Error ? error.message : error);
-    return [[], [], []] as [never[], never[], never[]];
-  };
+  for (const id of applicationIds) map.set(id, emptyInfo());
   const [invites, slots, apps] = await Promise.all([
     prisma.interviewInvite.findMany({ where: { applicationId: { in: applicationIds }, revokedAt: null }, orderBy: { sentAt: "desc" } }),
     prisma.interviewSlot.findMany({ where: { applicationId: { in: applicationIds } } }),
     prisma.application.findMany({ where: { id: { in: applicationIds } }, select: { id: true, programId: true, interviewDate: true } }),
-  ]).catch(unavailable);
+  ]);
   const offeredIds = Array.from(new Set(invites.flatMap((invite) => invite.slotIds)));
   const openOffered = offeredIds.length
-    ? await prisma.interviewSlot.findMany({ where: { id: { in: offeredIds }, applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) } }, select: { id: true, programId: true } }).catch(() => [])
+    ? await prisma.interviewSlot.findMany({ where: { id: { in: offeredIds }, applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) } }, select: { id: true, programId: true } })
     : [];
   const openById = new Map(openOffered.map((slot) => [slot.id, slot.programId]));
   const programOf = new Map(apps.map((app) => [app.id, app.programId]));
@@ -746,6 +798,100 @@ export async function waitingToBook(): Promise<number> {
   const screened = await prisma.application.findMany({ where: stepWhere("SCREENED"), select: { id: true } });
   if (!screened.length) return 0;
   return screened.length - (await prisma.interviewSlot.count({ where: { applicationId: { in: screened.map((app) => app.id) } } }));
+}
+
+/**
+ * An application at Passed screening with nothing to book and no booking, so admissions has to send it times.
+ * "noOpenTime": its link's offered times were all booked by others, passed the 12-hour line or were withdrawn (the
+ * applicant's page and dashboard say new times will follow). "noLink": no live link and no interview date set by hand
+ * (moved without a link, or screened before the links).
+ */
+export type WaitingForTimes = { applicationId: string; userId: string; programId: string; name: string; programTitle: string; reason: "noLink" | "noOpenTime"; offered: number };
+
+/** Why an application waits for times, for admin lists: "no link sent yet", "all offered times taken or passed". */
+export function waitingReason(item: Pick<WaitingForTimes, "reason" | "offered">): string {
+  return item.reason === "noLink" ? "no link sent yet" : item.offered ? "all offered times taken or passed" : "no times offered";
+}
+
+/**
+ * The applications waiting for interview times (oldest application first): the Interviews page, the admin overview,
+ * the "need times" filter on Applications and the admissions notices. `ids` or `where` narrow the check. Throws when
+ * the interview tables cannot be read; pages catch it.
+ */
+export async function applicationsWaitingForTimes(filter: { ids?: string[]; where?: Prisma.ApplicationWhereInput } = {}, now = new Date()): Promise<WaitingForTimes[]> {
+  if (filter.ids && !filter.ids.length) return [];
+  const apps = await prisma.application.findMany({
+    where: { AND: [stepWhere("SCREENED"), ...(filter.ids ? [{ id: { in: filter.ids } }] : []), ...(filter.where ? [filter.where] : [])] },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: 500,
+    select: { id: true, userId: true, programId: true, content: true, user: { select: { name: true, email: true } }, program: { select: { title: true } } },
+  });
+  if (!apps.length) return [];
+  const info = await loadInterviewInfo(apps.map((app) => app.id), now);
+  return apps.flatMap((app): WaitingForTimes[] => {
+    const item = info.get(app.id);
+    if (!item || item.slot) return [];
+    const reason = item.invite ? (item.invite.offeredOpen === 0 ? "noOpenTime" : null) : item.manualDate ? null : "noLink";
+    if (!reason) return [];
+    const name = studentNameOf({ accountName: app.user.name, form: parseApplicationForm(app.content) }) || app.user.email;
+    return [{ applicationId: app.id, userId: app.userId, programId: app.programId, name, programTitle: app.program.title, reason, offered: item.invite?.offered ?? 0 }];
+  });
+}
+
+/**
+ * After `slot` was booked by application `bookerId`: the other applicants whose live link offered it and who now have
+ * nothing left to book (it was their last open time), for the admissions notice of that booking.
+ */
+export async function strandedBy(slot: { id: string; programId: string | null }, bookerId: string, now = new Date()): Promise<WaitingForTimes[]> {
+  const invites = await prisma.interviewInvite.findMany({ where: { revokedAt: null, slotIds: { has: slot.id }, applicationId: { not: bookerId } }, select: { applicationId: true } });
+  if (!invites.length) return [];
+  const waiting = await applicationsWaitingForTimes({ ids: Array.from(new Set(invites.map((invite) => invite.applicationId))) }, now);
+  // Only where the time could have been booked by them (written past the checks, another program's time never could).
+  return waiting.filter((app) => app.reason === "noOpenTime" && (slot.programId === null || slot.programId === app.programId));
+}
+
+/** How far back the cron looks for offered times that just passed the 12-hour booking line (it runs every 15 minutes). */
+export const RUN_OUT_LOOKBACK_MS = 60 * 60_000;
+
+/**
+ * Cron: applicants whose last open offered time has just passed the 12-hour booking line while they had not booked.
+ * Their page now says new times will follow, so admissions gets one email per such time, listing them. The email's key
+ * is the time, so the overlapping look-back of the next runs sends nothing twice. An applicant is listed only when the
+ * time running out was the last of their offered times to stop being bookable: one that another applicant booked
+ * later was reported with that booking (afterBooking).
+ */
+export async function notifyOffersRunOut(now = new Date()): Promise<{ notified: number; failed: number }> {
+  const line = now.getTime() + BOOKING_LEAD_MS;
+  const crossed = await prisma.interviewSlot.findMany({ where: { applicationId: null, startsAt: { gt: new Date(line - RUN_OUT_LOOKBACK_MS), lte: new Date(line) } }, select: { id: true, startsAt: true, endsAt: true } });
+  if (!crossed.length) return { notified: 0, failed: 0 };
+  const invites = await prisma.interviewInvite.findMany({ where: { revokedAt: null, slotIds: { hasSome: crossed.map((slot) => slot.id) } }, orderBy: { sentAt: "desc" }, select: { applicationId: true, slotIds: true } });
+  if (!invites.length) return { notified: 0, failed: 0 };
+  const waiting = (await applicationsWaitingForTimes({ ids: Array.from(new Set(invites.map((invite) => invite.applicationId))) }, now)).filter((app) => app.reason === "noOpenTime");
+  if (!waiting.length) return { notified: 0, failed: 0 };
+  const offeredIds = Array.from(new Set(invites.flatMap((invite) => invite.slotIds)));
+  const offered = new Map((await prisma.interviewSlot.findMany({ where: { id: { in: offeredIds } }, select: { id: true, programId: true, startsAt: true, applicationId: true, bookedAt: true } })).map((slot) => [slot.id, slot]));
+  const crossedById = new Map(crossed.map((slot) => [slot.id, slot]));
+  const groups = new Map<string, WaitingForTimes[]>();
+  for (const app of waiting) {
+    const invite = invites.find((item) => item.applicationId === app.applicationId);
+    if (!invite) continue;
+    // When each offered time stopped being bookable for this applicant: booked by someone else, or 12 hours before it.
+    let last: { id: string; at: number } | null = null;
+    for (const id of new Set(invite.slotIds)) {
+      const slot = offered.get(id);
+      if (!slot || (slot.programId !== null && slot.programId !== app.programId)) continue;
+      const at = slot.applicationId && slot.bookedAt ? slot.bookedAt.getTime() : slot.startsAt.getTime() - BOOKING_LEAD_MS;
+      if (!last || at > last.at) last = { id, at };
+    }
+    if (!last || !crossedById.has(last.id)) continue;
+    groups.set(last.id, [...(groups.get(last.id) ?? []), app]);
+  }
+  let notified = 0, failed = 0;
+  for (const [slotId, applicants] of groups) {
+    const sent = await notifyAdmissionsOffersRunOut({ slot: crossedById.get(slotId)!, applicants });
+    if (sent.sent) notified += applicants.length; else failed += applicants.length;
+  }
+  return { notified, failed };
 }
 
 /**

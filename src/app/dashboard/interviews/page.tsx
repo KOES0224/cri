@@ -4,7 +4,8 @@ import { prisma } from "@/lib/prisma";
 import AdminLayout from "../_components/AdminLayout";
 import { ui, tone } from "../_components/admin-ui";
 import { STEP_META } from "@/lib/application-pipeline";
-import { completePastInterviews, getInterviewBoard, waitingToBook, type BoardSlot } from "@/lib/interviews";
+import { applicationsWaitingForTimes, completePastInterviews, getInterviewBoard, waitingReason, waitingToBook, type BoardSlot, type WaitingForTimes } from "@/lib/interviews";
+import { NEED_TIMES_PATH } from "@/lib/interview-mail";
 import { googleCalendarConfigured } from "@/lib/google-calendar";
 import { bookable, formatKstDayEn, kstDateKey, kstTime, kstParts } from "@/lib/interview-slots";
 import SlotForm from "./SlotForm";
@@ -27,15 +28,21 @@ function offeredNames(slot: BoardSlot): string {
   return slot.offeredTo.map(entry => `${entry.name}${entry.booked ? " (booked another time)" : ""}`).join(", ");
 }
 
-/** Interview times admissions keeps (and offers per applicant), the bookings on them and the interviews of the last two weeks. */
+const NEED_LIST_MAX = 12;
+
+/**
+ * Interview times admissions keeps (and offers per applicant), the bookings on them and the interviews of the last two
+ * weeks. Applicants at Passed screening with nothing to book are named, so new times go to them.
+ */
 export default async function InterviewsPage() {
   await requireAdmin();
   await completePastInterviews().catch(error => console.error("[interviews] completion failed:", error instanceof Error ? error.message : error));
   const now = new Date();
-  const [board, programs, waiting] = await Promise.all([
+  const [board, programs, waiting, needTimes] = await Promise.all([
     getInterviewBoard(now),
     prisma.program.findMany({ where: { isPublished: true }, select: { id: true, title: true }, orderBy: { title: "asc" } }),
     waitingToBook(),
+    applicationsWaitingForTimes({}, now).catch(error => { console.error("[interviews] waiting-for-times check failed:", error instanceof Error ? error.message : error); return [] as WaitingForTimes[]; }),
   ]);
   const days = groupByDay(board.upcoming);
   const open = board.upcoming.filter(slot => !slot.booking).length;
@@ -60,12 +67,19 @@ export default async function InterviewsPage() {
           {google ? "Google Calendar is connected: each booking becomes an event with a Google Meet link (or your fixed meeting link) and Google sends the applicant an invitation." : "Google Calendar is not connected, so bookings get no Meet link automatically. Add a fixed meeting link above, or send one to the applicant yourself."}
           {" "}Applicants book at least 12 hours ahead and can change their time until 6 hours before. Bookings made more than a day ahead get a reminder email about 24 hours before; once the time has passed the application moves to Interview done by itself.
         </p>
-        {waiting > 0 && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">{waiting} applicant{waiting === 1 ? " is" : "s are"} at Passed screening without a booked time. New times reach nobody by themselves: offer them with Change offered times (or Send link) on the <Link href="/dashboard/applications-admin?step=SCREENED" prefetch={false} className="font-semibold underline">Passed screening list</Link>.</p>}
+        {needTimes.length > 0 && <div role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+          <p className="font-semibold">{needTimes.length === 1 ? "1 applicant has" : `${needTimes.length} applicants have`} nothing to book</p>
+          <ul className="mt-1.5 space-y-1">
+            {needTimes.slice(0, NEED_LIST_MAX).map(item => <li key={item.applicationId}><Link href={`/dashboard/users/${item.userId}`} prefetch={false} className="font-semibold underline">{item.name}</Link> · {item.programTitle} · {waitingReason(item)}</li>)}
+          </ul>
+          {needTimes.length > NEED_LIST_MAX && <p className="mt-1">and {needTimes.length - NEED_LIST_MAX} more</p>}
+          <p className="mt-1.5">Their page says new times will follow, and times added here reach nobody by themselves: send them with Change offered times (or Send link) on <Link href={NEED_TIMES_PATH} prefetch={false} className="font-semibold underline">Applications, showing only these</Link>.</p>
+        </div>}
       </section>
 
       <section className={`${ui.card} overflow-hidden`} aria-labelledby="upcoming-times">
         <div className={ui.cardHeader}>
-          <div><h2 id="upcoming-times" className={ui.cardTitle}>Upcoming times</h2><p className={ui.cardLead}>{open} open · {booked} booked · {waiting} waiting to book</p></div>
+          <div><h2 id="upcoming-times" className={ui.cardTitle}>Upcoming times</h2><p className={ui.cardLead}>{open} open · {booked} booked · {waiting} waiting to book{needTimes.length > 0 && <span className="font-semibold text-amber-800"> · {needTimes.length} with nothing to book</span>}</p></div>
         </div>
         {days.length === 0 ? <p className={ui.empty}>No upcoming interview times. Add some on the left.</p> : days.map(day => (
           <div key={day.key} className="border-b border-slate-200 last:border-b-0">

@@ -4,7 +4,7 @@ import { requireAdmin } from "@/lib/admin";
 import { changeApplication, changeApplicationStep } from "@/lib/application-workflow";
 import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
 import { cancelBookingByAdmin, cancelReleasedEvents, checkOfferedTimes, createSlots, ensureInvite, interviewOfferFor, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
-import { SLOT_GAPS, SLOT_LENGTHS } from "@/lib/interview-slots";
+import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl } from "@/lib/interview-slots";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -118,16 +118,19 @@ export type InterviewOfferData = Extract<Awaited<ReturnType<typeof getInterviewO
 
 /**
  * "Add times" in the dialog: new pool times for any program, with the same rules as /dashboard/interviews (Korea time,
- * overlapping times refused as a whole). Returns their ids so the dialog can tick them.
+ * overlapping times refused as a whole, an optional fixed meeting link that must be https). Returns their ids so the
+ * dialog can tick them.
  */
-export async function addInterviewTimes(plan: { date: string; from: string; to: string; length: number; gap: number }) {
+export async function addInterviewTimes(plan: { date: string; from: string; to: string; length: number; gap: number; meetingUrl?: string | null }) {
   let actor: { id: string; name: string };
   try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
   const length = Number(plan?.length), gap = Number(plan?.gap);
   if (!(SLOT_LENGTHS as readonly number[]).includes(length)) return { success: false as const, error: "Choose an interview length." };
   if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { success: false as const, error: "Choose a gap between interviews." };
+  const meeting = checkMeetingUrl(plan?.meetingUrl);
+  if (!meeting.ok) return { success: false as const, error: meeting.error };
   const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-  const result = await createSlots({ date: text(plan?.date), from: text(plan?.from), to: text(plan?.to), length, gap, programId: null, meetingUrl: null, note: null, createdBy: actor.id });
+  const result = await createSlots({ date: text(plan?.date), from: text(plan?.from), to: text(plan?.to), length, gap, programId: null, meetingUrl: meeting.url, note: null, createdBy: actor.id });
   if (!result.ok) return { success: false as const, error: result.error };
   revalidatePath("/dashboard/interviews");
   return { success: true as const, created: result.created, ids: result.ids };
@@ -201,6 +204,7 @@ export async function getInterviewLink(applicationId: string, slotIds: string[])
 /**
  * Cancels the applicant's booked interview. That time is taken off the times offered to them; while at Passed
  * screening they are emailed the link to choose another offered time (or told new times will follow when none is open).
+ * `email` says which (src/lib/interviews.ts CancelEmail); `offered` / `offeredOpen` are the link's counts afterwards.
  */
 export async function cancelInterviewBooking(applicationId: string) {
   try {
@@ -209,7 +213,7 @@ export async function cancelInterviewBooking(applicationId: string) {
     if (!result.ok) return { success: false as const, error: result.code === "noBooking" ? "There is no booked interview." : result.code === "started" ? "This interview has already started." : "The booking could not be cancelled." };
     refreshApplicationViews();
     revalidatePath("/dashboard/interviews");
-    return { success: true as const };
+    return { success: true as const, email: result.email, offered: result.offered, offeredOpen: result.offeredOpen };
   } catch (error) {
     return { success: false as const, error: message(error, "The booking could not be cancelled.") };
   }
