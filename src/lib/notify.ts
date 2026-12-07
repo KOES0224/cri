@@ -12,7 +12,10 @@ import { KAKAO_CHANNEL_ADD_URL, KAKAO_CHANNEL_CHAT_URL } from './webinar';
 const ADMISSIONS_INBOX = process.env.ADMISSIONS_NOTIFY_EMAIL || 'support@cri.kr';
 const SITE_URL = (process.env.NEXTAUTH_URL || 'https://criglobal.org').replace(/\/$/, '');
 
-type Mail = { to: string | string[]; subject: string; text: string; replyTo?: string; /** Resend drops a repeat with the same key within 24 h. */ idempotencyKey?: string };
+export type MailAttachment = { filename: string; content: string | Buffer; contentType?: string };
+export type Mail = { to: string | string[]; subject: string; text: string; replyTo?: string; /** Resend drops a repeat with the same key within 24 h. */ idempotencyKey?: string; attachments?: MailAttachment[] };
+export const ADMISSIONS_EMAIL = ADMISSIONS_INBOX;
+export const SITE_ORIGIN = SITE_URL;
 
 function configured() {
   return Boolean(process.env.RESEND_API_KEY && process.env.AUTH_EMAIL_FROM);
@@ -20,6 +23,11 @@ function configured() {
 
 function validEmail(value: unknown): value is string {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 254;
+}
+
+/** Sends one plain-text email through Resend (best effort; never throws). Feature modules build their own mails on this. */
+export async function sendEmail(mail: Mail): Promise<{ sent: boolean; error?: string }> {
+  return send(mail);
 }
 
 async function send(mail: Mail): Promise<{ sent: boolean; error?: string }> {
@@ -36,6 +44,7 @@ async function send(mail: Mail): Promise<{ sent: boolean; error?: string }> {
       subject: mail.subject,
       text: mail.text,
       replyTo: validEmail(mail.replyTo) ? mail.replyTo : undefined,
+      ...(mail.attachments?.length ? { attachments: mail.attachments.map((a) => ({ filename: a.filename, content: a.content, ...(a.contentType ? { contentType: a.contentType } : {}) })) } : {}),
     }, mail.idempotencyKey ? { idempotencyKey: mail.idempotencyKey } : undefined);
     if (response.error) { console.error('[notify] provider error:', response.error.message); return { sent: false, error: response.error.message }; }
     return { sent: true };
