@@ -45,8 +45,14 @@ Applications that were already at the old "interview" stage before this feature 
 relying on the applicant-facing wording, list them with `npx tsx scripts/interview-stage-check.ts` (dry run, live
 database) and, if their interviews already happened, move them with `--apply`.
 
-## Deploying schema changes
+## Deploying the new tables
 
-`InterviewSlot` and `InterviewInvite` are new tables. Every Vercel build (previews too) runs `prisma db push` on the
-production database, so a build of an older branch drops these tables while they are empty: add at least one interview
-time right after the deploy, and merge `main` into older branches before their next build.
+This change adds four tables: `InterviewSlot`, `InterviewInvite`, `MarketingConsent` and `MarketingConsentLog`. Every
+Vercel build, PR previews included, runs `prisma db push` on the production database, so:
+
+1. The first build of this branch (its PR preview, minutes after the push) creates all four tables in production.
+2. While all four are empty, a build of any branch cut before this change (open PRs, Codex branches) drops them
+   silently. Once any one of them holds a row, such a build fails instead and nothing is dropped.
+3. So put one real row in **before merging**: for example, right after the preview build, add a real interview time at
+   `/dashboard/interviews` on the preview URL (it writes to the production database). Then merge, and merge `main` into
+   other open branches before their next build.

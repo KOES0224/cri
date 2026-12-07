@@ -7,6 +7,7 @@ import { validNewPassword } from "@/lib/password-policy";
 import * as z from "zod";
 import { sendMetaEvent } from "@/lib/meta/capi";
 import { recordMarketingConsent } from "@/lib/marketing-consent";
+import { clientIp } from "@/lib/googlebot";
 
 /**
  * Error responses are plain-text stable codes (not sentences) so the client can show them in the visitor's language.
@@ -26,8 +27,9 @@ export async function POST(request: Request) {
       password: z.string().refine(validNewPassword, "password"),
       role: z.enum(["STUDENT", "PARENT"], { message: "role" }),
       // Optional advertising consents (unticked by default on the form). Anything but true counts as not ticked.
-      marketingUse: z.unknown().optional().transform((value) => value === true),
-      marketingEmail: z.unknown().optional().transform((value) => value === true),
+      // Absent (a form loaded before the consent boxes existed) means "not asked", never "declined".
+      marketingUse: z.boolean().optional(),
+      marketingEmail: z.boolean().optional(),
       locale: z.unknown().optional().transform((value) => (value === "ko" ? "ko" : value === "en" ? "en" : null)),
     });
 
@@ -41,6 +43,10 @@ export async function POST(request: Request) {
     const { name, email, password, role, marketingUse, marketingEmail, locale } = parsed.data;
 
     if (!await allowRequest("register", email, 5, 900)) return new NextResponse("rate", { status: 429 });
+    // Every sign-up now sends a consent result email to the typed address, so sign-ups are also limited per network
+    // address and in total, like the other public forms.
+    const ip = clientIp(request.headers) ?? "unknown";
+    if (!await allowRequest("register-ip", ip, 20, 3600) || !await allowRequest("register-all", "all", 300, 3600)) return new NextResponse("rate", { status: 429 });
     const existingUser = await prisma.user.findUnique({
       where: {
         email: email,

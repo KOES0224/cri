@@ -73,7 +73,7 @@ export default async function InterviewsPage() {
                   <span className="w-28 shrink-0 whitespace-nowrap font-mono text-slate-800">{kstTime(slot.startsAt)}–{kstTime(slot.endsAt)}</span>
                   <div className="min-w-0 flex-1">
                     {slot.booking ? (
-                      <p><span className={`${ui.badge} ${tone.emerald} mr-2`}>Booked</span><Link href={`/dashboard/applications-admin?q=${encodeURIComponent(slot.booking.accountEmail)}`} prefetch={false} className="font-semibold text-slate-900 hover:text-blue-700">{slot.booking.studentName || slot.booking.accountEmail}</Link><span className="text-slate-500"> · {slot.booking.programTitle}</span>{slot.booking.step !== "SCREENED" && <span className={`${ui.badge} ${tone[STEP_META[slot.booking.step].tone]} ml-2`}>{STEP_META[slot.booking.step].label}</span>}</p>
+                      <p><span className={`${ui.badge} ${tone.emerald} mr-2`}>Booked</span><Link href={`/dashboard/users/${slot.booking.userId}`} prefetch={false} className="font-semibold text-slate-900 hover:text-blue-700">{slot.booking.studentName || slot.booking.accountEmail}</Link><span className="text-slate-500"> · {slot.booking.programTitle}</span>{slot.booking.step !== "SCREENED" && <span className={`${ui.badge} ${tone[STEP_META[slot.booking.step].tone]} ml-2`}>{STEP_META[slot.booking.step].label}</span>}</p>
                     ) : (
                       <p><span className={`${ui.badge} ${started ? tone.slate : tone.blue} mr-2`}>{started ? "Not booked" : "Open"}</span><span className="text-slate-500">{slot.programTitle || "Any program"}</span></p>
                     )}

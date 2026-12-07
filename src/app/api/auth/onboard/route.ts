@@ -21,8 +21,9 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { role } = body;
     // Optional advertising consents from the onboarding form; anything but true counts as not ticked.
-    const marketingUse = body?.marketingUse === true;
-    const marketingEmail = body?.marketingEmail === true;
+    // Absent (a page loaded before the consent boxes existed) means "not asked", never "declined".
+    const marketingUse = typeof body?.marketingUse === "boolean" ? body.marketingUse : undefined;
+    const marketingEmail = typeof body?.marketingEmail === "boolean" ? body.marketingEmail : undefined;
     const locale = body?.locale === "ko" ? "ko" : body?.locale === "en" ? "en" : null;
 
     if (role !== "STUDENT" && role !== "PARENT") {

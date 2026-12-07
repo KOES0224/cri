@@ -92,7 +92,7 @@ export function studentNameOf(app: { accountName: string | null; form: Record<st
 }
 
 function mailApp(app: InterviewApplication): InterviewMailApp {
-  return { id: app.id, programTitle: app.programTitle, studentName: studentNameOf(app), recipients: applicantRecipients(app), accountEmail: app.accountEmail };
+  return { id: app.id, programTitle: app.programTitle, studentName: studentNameOf(app), recipients: applicantRecipients(app), accountEmail: app.accountEmail, userId: app.userId };
 }
 
 // ── invitations ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -475,12 +475,17 @@ export type InterviewInfo = {
 export async function interviewInfoFor(applicationIds: string[]): Promise<Map<string, InterviewInfo>> {
   const map = new Map<string, InterviewInfo>();
   if (!applicationIds.length) return map;
+  for (const id of applicationIds) map.set(id, { invite: null, slot: null, manualDate: null });
+  // Fail soft: dashboards keep working without interview details if the interview tables are ever missing (every build
+  // runs prisma db push on the live database, and an older branch's build drops new tables while they are empty).
   const [invites, slots, dated] = await Promise.all([
     prisma.interviewInvite.findMany({ where: { applicationId: { in: applicationIds }, revokedAt: null }, orderBy: { sentAt: "desc" } }),
     prisma.interviewSlot.findMany({ where: { applicationId: { in: applicationIds } } }),
     prisma.application.findMany({ where: { id: { in: applicationIds }, interviewDate: { not: null } }, select: { id: true, interviewDate: true } }),
-  ]);
-  for (const id of applicationIds) map.set(id, { invite: null, slot: null, manualDate: null });
+  ]).catch((error) => {
+    console.error("[interviews] interview details unavailable:", error instanceof Error ? error.message : error);
+    return [[], [], []] as [never[], never[], never[]];
+  });
   for (const invite of invites) {
     const info = map.get(invite.applicationId);
     if (info && !info.invite) info.invite = { token: invite.token, url: interviewUrl(invite.token), path: `/interview/open/${invite.applicationId}`, sentAt: invite.sentAt, emailed: Boolean(invite.sentTo) };
@@ -531,15 +536,18 @@ export type BoardSlot = {
 
 /**
  * Before applications are deleted (the application itself, or with its account or program; the slot has no foreign key):
- * their times are freed and their links switched off, inside the caller's transaction. Returns the Google events to
- * delete after the commit: only those of interviews that have not started (earlier ones stay on the calendar as
- * history). Released quietly, like any booking freed by admissions.
+ * their times are freed and their links deleted (with the addresses they were sent to), inside the caller's
+ * transaction. The applications are locked first, in id order, like bookSlot and changeApplication do (application
+ * first, then slots), so a booking made at the same moment either finishes first and is released here or finds the
+ * application gone. Returns the Google events to delete after the commit: only those of interviews that have not started
+ * (earlier ones stay on the calendar as history). Released quietly, like any booking freed by admissions.
  */
 export async function releaseInterviewsOf(tx: Prisma.TransactionClient, applicationIds: string[], now = new Date()): Promise<string[]> {
   if (!applicationIds.length) return [];
+  await tx.$queryRaw`SELECT "id" FROM "Application" WHERE "id" = ANY(${applicationIds}) ORDER BY "id" FOR UPDATE`;
   const slots = await tx.interviewSlot.findMany({ where: { applicationId: { in: applicationIds } }, select: { id: true, startsAt: true, calendarEventId: true } });
   if (slots.length) await tx.interviewSlot.updateMany({ where: { id: { in: slots.map((slot) => slot.id) } }, data: RELEASED_SLOT });
-  await tx.interviewInvite.updateMany({ where: { applicationId: { in: applicationIds }, revokedAt: null }, data: { revokedAt: now } });
+  await tx.interviewInvite.deleteMany({ where: { applicationId: { in: applicationIds } } });
   return slots.filter((slot) => slot.calendarEventId && slot.startsAt.getTime() > now.getTime()).map((slot) => slot.calendarEventId!);
 }
 
@@ -551,9 +559,11 @@ export async function cancelReleasedEvents(eventIds: string[]): Promise<void> {
 /**
  * Safety net for applications deleted some other way (a script, the database console): a booking whose application no
  * longer exists is freed and its Google event deleted, once (each slot is released with a conditional update, so two
- * runs never delete one event twice). Runs with the cron and when the interviews page opens.
+ * runs never delete one event twice), and links whose application is gone are deleted with the addresses they were sent
+ * to. Runs with the cron and when the interviews page opens.
  */
 export async function releaseOrphanedBookings(now = new Date()): Promise<number> {
+  await deleteOrphanedInvites();
   const booked = await prisma.interviewSlot.findMany({ where: { applicationId: { not: null }, endsAt: { gt: now } }, select: { id: true, applicationId: true, startsAt: true, calendarEventId: true } });
   if (!booked.length) return 0;
   const existing = new Set((await prisma.application.findMany({ where: { id: { in: booked.map((slot) => slot.applicationId!) } }, select: { id: true } })).map((app) => app.id));
@@ -566,6 +576,12 @@ export async function releaseOrphanedBookings(now = new Date()): Promise<number>
     if (slot.calendarEventId && slot.startsAt.getTime() > now.getTime()) await cancelInterviewEvent(slot.calendarEventId, { notify: false });
   }
   return released;
+}
+
+/** Scheduling links of applications that no longer exist: nothing can use them, and they hold email addresses. */
+async function deleteOrphanedInvites(): Promise<number> {
+  const deleted = await prisma.$executeRaw`DELETE FROM "InterviewInvite" i WHERE NOT EXISTS (SELECT 1 FROM "Application" a WHERE a."id" = i."applicationId")`;
+  return Number(deleted);
 }
 
 /** Admin interviews page: upcoming times (and today's earlier ones) plus booked interviews of the last two weeks. */

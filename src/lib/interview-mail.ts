@@ -10,7 +10,7 @@ import { formatInZone, formatSlotEn, formatSlotKo, formatSlotShortKo } from "@/l
  * Best effort like every mail on this site: a failed send never undoes a booking.
  */
 
-export type InterviewMailApp = { id: string; programTitle: string; studentName: string; recipients: string[]; accountEmail?: string | null };
+export type InterviewMailApp = { id: string; programTitle: string; studentName: string; recipients: string[]; accountEmail?: string | null; userId?: string | null };
 export type InterviewMailSlot = { id: string; startsAt: Date; endsAt: Date; bookedAt: Date | null; meetingLink: string | null };
 
 const PHONE_KO = COMPANY.phoneDomestic;
@@ -258,7 +258,7 @@ export async function notifyAdmissionsInterview(input: {
     `Applicant emails: ${app.recipients.join(", ") || "-"}`,
     ``,
     `Interviews: ${SITE_ORIGIN}/dashboard/interviews`,
-    `Applications: ${SITE_ORIGIN}/dashboard/applications-admin${app.accountEmail ? `?q=${encodeURIComponent(app.accountEmail)}` : ""}`,
+    app.userId ? `Applicant: ${SITE_ORIGIN}/dashboard/users/${app.userId}` : `Applications: ${SITE_ORIGIN}/dashboard/applications-admin?step=SCREENED`,
   ]);
   return sendEmail({
     to: ADMISSIONS_EMAIL,

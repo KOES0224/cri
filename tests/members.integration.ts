@@ -118,7 +118,14 @@ test('email sign-up: ticked boxes are recorded as consent and confirmed by email
   assert.ok(notice.text.indexOf('안녕하세요') < notice.text.indexOf('Hello from CRI'), 'Korean first');
   assert.ok(notice.idempotencyKey?.startsWith('marketing-result-'));
 
-  const no = await signUp('no', {});
+  // A form loaded before the consent boxes existed sends neither field: nothing is recorded, so the member is still
+  // "not asked" and later sees the dashboard card.
+  const legacy = await signUp('legacy', {});
+  assert.equal((await rows(legacy.email)).length, 0, 'no consent recorded when the form did not show the boxes');
+  assert.deepEqual(await marketingPromptFor(legacy.id), { role: 'PARENT' });
+  assert.equal(mailsTo(legacy.email).length, 0);
+
+  const no = await signUp('no', { marketingUse: false, marketingEmail: false });
   assert.deepEqual((await rows(no.email)).map((x) => [x.channel, x.status]), [['EMAIL', 'DECLINED'], ['MARKETING_USE', 'DECLINED']]);
   assert.deepEqual((await logs(no.email)).map((l) => l.action), ['DECLINE', 'DECLINE', 'RESULT_NOTICE', 'RESULT_NOTICE']);
   // An unticked box is a refusal, and a refusal gets a result notice too (정보통신망법 제50조⑦), without the one-click link.
@@ -128,7 +135,7 @@ test('email sign-up: ticked boxes are recorded as consent and confirmed by email
   assert.ok(!noNotice[0].text.includes('/unsubscribe/'), 'nothing to withdraw, so no one-click link');
 
   // Only the email box: recorded as such, but no advertising (both are needed).
-  const half = await signUp('half', { marketingEmail: true, role: 'STUDENT', locale: 'en' });
+  const half = await signUp('half', { marketingUse: false, marketingEmail: true, role: 'STUDENT', locale: 'en' });
   assert.deepEqual((await rows(half.email)).map((x) => [x.channel, x.status]), [['EMAIL', 'GRANTED'], ['MARKETING_USE', 'DECLINED']]);
   const halfNotice = mailsTo(half.email)[0];
   assert.ok(halfNotice.text.includes('- 광고성 정보 수신 (이메일): 동의\n') && halfNotice.text.includes('- 홍보·마케팅 목적의 개인정보 수집·이용: 동의하지 않음 (수신 거부)'));

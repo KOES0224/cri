@@ -89,3 +89,15 @@ anyone's unsubscribe flag in Resend.
 - AlimTalk (알림톡) may carry information only, never advertising.
 - Uploading member emails to ad platforms (e.g. Meta custom audiences) is a provision to a third party and needs its own
   consent; it is not covered by these consents.
+
+## Deploying the new tables (shared with interview scheduling)
+
+This change adds four tables: `InterviewSlot`, `InterviewInvite`, `MarketingConsent` and `MarketingConsentLog`. Every
+Vercel build, PR previews included, runs `prisma db push` on the production database, so:
+
+1. The first build of this branch (its PR preview, minutes after the push) creates all four tables in production.
+2. While all four are empty, a build of any branch cut before this change (open PRs, Codex branches) drops them
+   silently. Once any one of them holds a row, such a build fails instead and nothing is dropped.
+3. So put one real row in **before merging**: for example, right after the preview build, add a real interview time at
+   `/dashboard/interviews` on the preview URL (it writes to the production database). Then merge, and merge `main` into
+   other open branches before their next build.
