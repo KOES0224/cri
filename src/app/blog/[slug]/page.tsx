@@ -16,6 +16,7 @@ import { isMembersOnlyPost } from "@/lib/members-only";
 import { articleView, teaserSource } from "@/lib/lead-in";
 import { getViewer } from "@/lib/viewer";
 import { isVerifiedGoogleCrawler } from "@/lib/googlebot";
+import { GATE_ANCHOR } from "@/lib/auth-input";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -138,7 +139,7 @@ export default async function BlogPostPage({ params }: Props) {
           {view.mode === "member" && (
             <>
               <MarkdownRenderer content={view.lead} className="mx-auto max-w-[44rem]" />
-              <div id="continue" className="members-only scroll-mt-32 mt-6">
+              <div id={GATE_ANCHOR} className="members-only scroll-mt-32 mt-6">
                 <MarkdownRenderer content={view.rest} className="mx-auto max-w-[44rem]" />
               </div>
             </>
@@ -146,7 +147,7 @@ export default async function BlogPostPage({ params }: Props) {
           {view.mode === "locked" && (
             <>
               {view.lead && <MarkdownRenderer content={view.lead} className="mx-auto max-w-[44rem]" />}
-              <MembersOnlyGate kind="post" slug={post.slug || post.id} returnTo={`${localizedPath(path, locale)}#continue`} minutes={minutes} headings={view.hiddenHeadings} locale={locale} />
+              <MembersOnlyGate kind="post" slug={post.slug || post.id} returnTo={`${localizedPath(path, locale)}#${GATE_ANCHOR}`} minutes={minutes} headings={view.hiddenHeadings} locale={locale} />
             </>
           )}
 

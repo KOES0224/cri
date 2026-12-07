@@ -67,7 +67,7 @@ export default function AdminUsersList({ initialUsers, activeRole, total, emailA
   };
 
   const handleDelete = async (userId: string) => {
-    if (confirm("Are you sure you want to permanently delete this user? This action cannot be undone and will delete all their applications and messages.")) {
+    if (confirm("Are you sure you want to permanently delete this user? This action cannot be undone and will delete all their applications and messages. Their customer record, if they have one, is marked as opted out of email.")) {
       setLoading(userId);
       const result = await deleteUser(userId);
       if (result.success) {

@@ -97,6 +97,9 @@ test('signed out: a members-only post gives the page only its lead-in, a sign-up
     assertNoneOf(lines, box.strings, `${post.slug} box`);
     assert.deepEqual(ofType(box, GateTracker).map((e) => e.props), [{ content: `blog:${post.slug}` }]);
     assert.equal(ofType(box, GateGoogleButton).length, 0, 'no Google button inside the Instagram browser');
+    // The lead-in is what everyone may read: nothing in the box is laid over it (no fade, no absolute overlay).
+    const classes = box.elements.map((e) => String(e.props?.className ?? ''));
+    assert.ok(!classes.some((c) => /(^|\s)(absolute|-top-\S+|-mt-\S+)(\s|$)/.test(c)), `${post.slug}: something in the box covers the lead-in`);
   }
 });
 

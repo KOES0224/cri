@@ -6,18 +6,24 @@ import { finishMemberAudienceSync, pushMemberAudienceBatch, startMemberAudienceS
 
 type Recent = { id: string; name: string; recipient: string; audienceId: string | null; total: number; added: number; failed: number; status: string; createdAt: string };
 type Result = { audienceId: string; added: number; existing: number; failed: string[] };
+type Purpose = "ADS" | "CUSTOMER_ADS" | "SERVICE";
+const PURPOSE_OPTIONS: Array<[Purpose, string]> = [
+  ["ADS", "Advertising email (광고): only people who agreed to it"],
+  ["CUSTOMER_ADS", "Advertising to customers (광고): within 6 months after their program, same kind of program"],
+  ["SERVICE", "Service information only: no advertising at all"],
+];
 
 /**
  * "Send to Resend audience": builds a Resend audience one contact at a time. The server computes who may be in it
- * (consent, opt-outs, bounces) and checks every batch again, so the list the browser loops over cannot add anyone.
- * - mode "contacts" (Customers page): the current filters, student / parent emails, advertising or information.
+ * (consent, refusals, opt-outs, bounces) and checks every batch again, so the list the browser loops over cannot add anyone.
+ * - mode "contacts" (Customers page): the current filters, student / parent emails, and the kind of email.
  * - mode "members" (People page): members who agreed to advertising email.
  */
 export default function AudienceSync({ filters = {}, total, defaultName, recent, mode = "contacts" }: { filters?: Record<string, string>; total: number; defaultName: string; recent: Recent[]; mode?: "contacts" | "members" }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(defaultName);
   const [recipient, setRecipient] = useState("STUDENT");
-  const [purpose, setPurpose] = useState<"ADS" | "INFO">("ADS");
+  const [purpose, setPurpose] = useState<Purpose>("ADS");
   const [progress, setProgress] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,8 +67,8 @@ export default function AudienceSync({ filters = {}, total, defaultName, recent,
         <label className="mt-4 block text-xs font-semibold text-slate-600">Audience name<input value={name} onChange={e => setName(e.target.value)} maxLength={120} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" /></label>
         {!members && <>
           <label className="mt-3 block text-xs font-semibold text-slate-600">Recipients<select value={recipient} onChange={e => setRecipient(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"><option value="STUDENT">Student emails</option><option value="PARENT">Parent / guardian emails</option><option value="BOTH">Students and parents</option></select></label>
-          <label className="mt-3 block text-xs font-semibold text-slate-600">Kind of email<select value={purpose} onChange={e => setPurpose(e.target.value === "INFO" ? "INFO" : "ADS")} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"><option value="ADS">Advertising email (광고): only people who agreed to it</option><option value="INFO">Service information, or customers within 6 months after their program</option></select></label>
-          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">Advertising may go only to people who agreed to advertising email, or to customers within 6 months after their program ended, and then only about the same kind of program. If you are not sure, choose Advertising email.</p>
+          <label className="mt-3 block text-xs font-semibold text-slate-600">Kind of email<select value={purpose} onChange={e => setPurpose(PURPOSE_OPTIONS.find(([value]) => value === e.target.value)?.[0] ?? "ADS")} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">{PURPOSE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">Advertising may go only to people who agreed to it, or to customers within 6 months after their program ended, and then only about the same kind of program. The customer option leaves out everyone who declined when asked or withdrew. Service information must not promote anything. If you are not sure, choose Advertising email.</p>
         </>}
         <div className="mt-4 flex items-center gap-2">
           <button type="button" disabled={busy || total === 0} onClick={run} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? "Working…" : "Create audience"}</button>

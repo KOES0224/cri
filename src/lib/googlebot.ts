@@ -6,12 +6,18 @@ import { headers } from "next/headers";
  * Is this request from Google's own crawler? Then a members-only article is served as a member sees it, with the
  * hidden part marked by paywall structured data (Google's guidance for registration walls; not cloaking). Verified the
  * way Google documents it (https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot): the user
- * agent names Googlebot or Google-InspectionTool AND the client IP reverse-resolves to *.googlebot.com or *.google.com
- * AND that host resolves forward to the same IP. The user agent alone never passes. Other crawlers (Bing, Naver, AI
- * scrapers) get the lead-in like any signed-out visitor.
+ * agent names Googlebot AND the client IP reverse-resolves to *.googlebot.com AND that host resolves forward to the same
+ * IP. The user agent alone never passes. Other crawlers (Bing, Naver, AI scrapers) get the lead-in like any signed-out
+ * visitor.
+ *
+ * Only Googlebot, the crawler that indexes. Google-InspectionTool is left out although it crawls from the same
+ * addresses: it runs the public Rich Results Test, where anyone can test any page and read the HTML it fetched. Hosts
+ * under google.com are left out too: Google uses them for special-case crawlers and for fetchers that act for any user
+ * (google-proxy-*). So Search Console's live test and the Rich Results Test show the sign-up box; "View crawled page"
+ * in URL Inspection shows what Googlebot indexed.
  */
-export const GOOGLE_CRAWLER_UA = /Googlebot|Google-InspectionTool/i;
-const GOOGLE_HOSTS = [".googlebot.com", ".google.com"];
+export const GOOGLE_CRAWLER_UA = /Googlebot/i;
+const GOOGLE_HOSTS = [".googlebot.com"];
 const VERDICT_MS = 6 * 3600_000;
 /** A lookup that timed out or failed is retried sooner; it proved nothing either way. */
 const ERROR_MS = 10 * 60_000;

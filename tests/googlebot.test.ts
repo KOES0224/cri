@@ -38,18 +38,28 @@ test('the user agent alone never passes', async () => {
 
 test('other user agents are not looked up at all, even from a Google address', async () => {
   const { calls, resolver } = fakeDns({ '66.249.66.1': ['crawl-66-249-66-1.googlebot.com'] }, { 'crawl-66-249-66-1.googlebot.com': ['66.249.66.1'] });
-  for (const userAgent of [BROWSER, 'Mozilla/5.0 (compatible; bingbot/2.0)', 'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)', 'GPTBot/1.1', '', null]) {
+  for (const userAgent of [BROWSER, INSPECTION, 'Mozilla/5.0 (compatible; bingbot/2.0)', 'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)', 'GPTBot/1.1', 'Mozilla/5.0 (compatible; GoogleOther)', '', null]) {
     assert.equal(await verifyGoogleCrawler({ userAgent, ip: '66.249.66.1' }, { resolver }), false);
   }
   assert.equal(calls.reverse, 0);
-  assert.equal(GOOGLE_CRAWLER_UA.test(INSPECTION), true);
 });
 
-test('reverse and forward lookups must agree on a Google host', async () => {
+test('the Rich Results Test (Google-InspectionTool) sees the sign-up box, even from a verified Googlebot address', async () => {
+  // Anyone can run the Rich Results Test on any page and read the HTML it fetched, so it must not unlock the text.
+  const { resolver } = fakeDns({ '66.249.66.20': ['crawl-66-249-66-20.googlebot.com'] }, { 'crawl-66-249-66-20.googlebot.com': ['66.249.66.20'] });
+  assert.equal(GOOGLE_CRAWLER_UA.test(INSPECTION), false);
+  assert.equal(GOOGLE_CRAWLER_UA.test('Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0;)'), false);
+  assert.equal(await verifyGoogleCrawler({ userAgent: INSPECTION, ip: '66.249.66.20' }, { resolver }), false);
+  assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '66.249.66.20' }, { resolver }), true);
+});
+
+test('reverse and forward lookups must agree on a googlebot.com host', async () => {
   const { resolver } = fakeDns(
     {
       '66.249.66.1': ['crawl-66-249-66-1.googlebot.com.'],
+      '35.247.243.240': ['geo-crawl-35-247-243-240.geo.googlebot.com'],
       '66.249.91.2': ['rate-limited-proxy-66-249-91-2.google.com'],
+      '66.249.81.3': ['google-proxy-66-249-81-3.google.com'],
       '66.249.66.3': ['crawl-66-249-66-3.googlebot.com'],
       '203.0.113.4': ['crawl.googlebot.com.attacker.example'],
       '203.0.113.5': ['evilgooglebot.com'],
@@ -57,7 +67,9 @@ test('reverse and forward lookups must agree on a Google host', async () => {
     },
     {
       'crawl-66-249-66-1.googlebot.com': ['66.249.66.1'],
+      'geo-crawl-35-247-243-240.geo.googlebot.com': ['35.247.243.240'],
       'rate-limited-proxy-66-249-91-2.google.com': ['66.249.91.2'],
+      'google-proxy-66-249-81-3.google.com': ['66.249.81.3'],
       // Forward record points elsewhere: a forged PTR record.
       'crawl-66-249-66-3.googlebot.com': ['66.249.66.99'],
       'crawl.googlebot.com.attacker.example': ['203.0.113.4'],
@@ -66,7 +78,10 @@ test('reverse and forward lookups must agree on a Google host', async () => {
     },
   );
   assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '66.249.66.1' }, { resolver }), true);
-  assert.equal(await verifyGoogleCrawler({ userAgent: INSPECTION, ip: '66.249.91.2' }, { resolver }), true);
+  assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '35.247.243.240' }, { resolver }), true);
+  // google.com hosts: special-case crawlers and fetchers that act for any user (a spoofed user agent through a Google proxy).
+  assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '66.249.91.2' }, { resolver }), false);
+  assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '66.249.81.3' }, { resolver }), false);
   assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '66.249.66.3' }, { resolver }), false);
   assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '203.0.113.4' }, { resolver }), false);
   assert.equal(await verifyGoogleCrawler({ userAgent: GOOGLEBOT, ip: '203.0.113.5' }, { resolver }), false);

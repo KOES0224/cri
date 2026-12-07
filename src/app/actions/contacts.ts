@@ -8,7 +8,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { fullName, splitEmails, validEmail } from "@/lib/contacts";
 import { contactWhere, filtersToQuery, parseContactFilters, type ContactFilters } from "@/lib/contact-query";
-import { advertisableEmails, withdrawnEmails } from "@/lib/marketing-consent";
+import { advertisableEmails, refusedAdvertisingEmails, withdrawnEmails } from "@/lib/marketing-consent";
 
 async function admin() {
   const session = await getServerSession(authOptions);
@@ -73,12 +73,15 @@ export type Recipient = { contactId: string; email: string; firstName: string; l
 const RECIPIENTS = ["STUDENT", "PARENT", "BOTH"] as const;
 type RecipientKind = (typeof RECIPIENTS)[number];
 /**
- * ADS: advertising (광고) — only addresses that agreed to advertising email (src/lib/marketing-consent.ts).
- * INFO: service information, or advertising to customers within 6 months after their program ended, for the same kind
- * of program (정보통신망법 제50조①1호). Addresses that withdrew advertising email are left out of both.
+ * ADS: advertising (광고) only to addresses that agreed to advertising email (src/lib/marketing-consent.ts).
+ * CUSTOMER_ADS: advertising to customers within 6 months after their program ended, about the same kind of program
+ * (정보통신망법 제50조①1호). Leaves out every address that was asked and did not agree, or withdrew (제50조②).
+ * SERVICE: service information only, never advertising.
+ * Addresses that withdrew advertising email are left out of all three, as are opted-out and bounced customers.
  */
-const PURPOSES = ["ADS", "INFO"] as const;
+const PURPOSES = ["ADS", "CUSTOMER_ADS", "SERVICE"] as const;
 type Purpose = (typeof PURPOSES)[number];
+const purposeOf = (value: unknown): Purpose => ((PURPOSES as readonly unknown[]).includes(value) ? value as Purpose : "ADS");
 
 function resendClient() {
   const key = process.env.RESEND_API_KEY;
@@ -102,7 +105,8 @@ async function audienceRecipients(filters: ContactFilters, recipient: RecipientK
   const emails = candidates.map((r) => r.email);
   const withdrawn = await withdrawnEmails(emails);
   const allowed = purpose === "ADS" ? await advertisableEmails(emails) : null;
-  return candidates.filter((r) => !withdrawn.has(r.email) && (!allowed || allowed.has(r.email)));
+  const refused = purpose === "CUSTOMER_ADS" ? await refusedAdvertisingEmails(emails) : null;
+  return candidates.filter((r) => !withdrawn.has(r.email) && (!allowed || allowed.has(r.email)) && (!refused || !refused.has(r.email)));
 }
 
 function storedAudience(sync: { filters: unknown; recipient: string }) {
@@ -111,7 +115,7 @@ function storedAudience(sync: { filters: unknown; recipient: string }) {
   return {
     filters: parseContactFilters(filters),
     recipient: ((RECIPIENTS as readonly string[]).includes(sync.recipient) ? sync.recipient : "STUDENT") as RecipientKind,
-    purpose: (purpose === "INFO" ? "INFO" : "ADS") as Purpose,
+    purpose: purposeOf(purpose),
   };
 }
 
@@ -121,13 +125,15 @@ export async function startAudienceSync(input: { filters: Record<string, string>
   const resend = resendClient();
   if (!resend) return { error: "RESEND_API_KEY is not set on the server, so audiences cannot be created." };
   const recipient = (RECIPIENTS as readonly string[]).includes(input.recipient) ? input.recipient as RecipientKind : "STUDENT";
-  const purpose: Purpose = (PURPOSES as readonly string[]).includes(input.purpose ?? "") ? input.purpose as Purpose : "ADS";
+  const purpose = purposeOf(input.purpose);
   const name = String(input.name || "").trim().slice(0, 120) || `CRI customers ${new Date().toISOString().slice(0, 10)}`;
   const filters: ContactFilters = parseContactFilters(input.filters || {});
   const recipients = await audienceRecipients(filters, recipient, purpose);
-  if (!recipients.length) return { error: purpose === "ADS"
-    ? "Nobody matching these filters has agreed to advertising email. Opted-out, bounced and withdrawn addresses are excluded too."
-    : "No mailable people match these filters (opted-out, bounced and withdrawn addresses are excluded)." };
+  if (!recipients.length) return { error: {
+    ADS: "Nobody matching these filters has agreed to advertising email. Opted-out, bounced and withdrawn addresses are excluded too.",
+    CUSTOMER_ADS: "Nobody matching these filters may receive customer advertising: people who did not agree when asked or withdrew are left out, as are opted-out and bounced addresses.",
+    SERVICE: "No mailable people match these filters (opted-out, bounced and withdrawn addresses are excluded).",
+  }[purpose] };
   const created = await resend.audiences.create({ name });
   if (created.error || !created.data?.id) return { error: `Resend refused to create the audience: ${created.error?.message ?? "unknown error"}` };
   const log = await prisma.contactAudienceSync.create({ data: { name, recipient, filters: { ...filtersToQuery(filters), purpose }, audienceId: created.data.id, total: recipients.length, createdBy: actor.name } });

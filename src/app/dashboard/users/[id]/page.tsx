@@ -81,13 +81,21 @@ export default async function AdminUserProfilePage({ params }: { params: Promise
             <h3 id="email-ads-heading" className="text-lg font-bold text-gray-900">Email ads</h3>
             <p className="mt-1 text-sm text-gray-600">{consent.state === "AGREED" ? "May receive advertising email." : consent.state === "NOT_ASKED" ? "Not asked yet. No advertising email." : "No advertising email."}</p>
             {consentRows.length > 0 && <ul className="mt-3 space-y-1.5 text-xs text-gray-600">{consentRows.map(row => <li key={row.id}><span className="font-semibold text-gray-800">{CHANNEL_LABELS[row.channel] ?? row.channel}</span>: {row.status === "GRANTED" ? `agreed ${row.grantedAt ? kst(row.grantedAt) : ""}` : row.status === "WITHDRAWN" ? `withdrawn ${row.withdrawnAt ? kst(row.withdrawnAt) : ""}` : "declined"} <span className="text-gray-400">({SOURCE_LABELS[row.source] ?? row.source}{row.noticeVersion ? `, wording ${row.noticeVersion}` : ""})</span></li>)}</ul>}
-            {consentLog.length > 0 && <details className="mt-3 text-xs text-gray-500"><summary className="cursor-pointer font-semibold text-gray-600">Consent log</summary><ul className="mt-2 space-y-1">{consentLog.map(entry => <li key={entry.id}>{kst(entry.createdAt)} · {entry.action.toLowerCase().replace("_", " ")} · {CHANNEL_LABELS[entry.channel] ?? entry.channel} · {SOURCE_LABELS[entry.source] ?? entry.source}{entry.actor ? ` · ${entry.actor}` : ""}</li>)}</ul></details>}
+            {consentLog.length > 0 && <details className="mt-3 text-xs text-gray-500"><summary className="cursor-pointer font-semibold text-gray-600">Consent log</summary><ul className="mt-2 space-y-1">{consentLog.map(entry => <li key={entry.id}>{kst(entry.createdAt)} · {entry.action.toLowerCase().replace("_", " ")} · {CHANNEL_LABELS[entry.channel] ?? entry.channel} · {SOURCE_LABELS[entry.source] ?? entry.source}{entry.actor ? ` · ${entry.actor}` : ""}{entry.source === "ADMIN" && entry.note ? ` · ${entry.note}` : ""}</li>)}</ul></details>}
             {consentRows.some(row => row.status === "GRANTED") && (
-              <form action={adminWithdrawMarketingConsent} className="mt-4">
-                <input type="hidden" name="userId" value={user.id} />
-                <button className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">Withdraw on their request</button>
-                <p className="mt-1.5 text-[11px] text-gray-400">For a refusal by phone or email. Sends them the result notice.</p>
-              </form>
+              // Two steps: open, then say how the request came in. Only the member can agree again afterwards.
+              <details className="mt-4 rounded-lg border border-rose-100 px-3 py-2">
+                <summary className="cursor-pointer text-xs font-semibold text-rose-700">Withdraw on their request…</summary>
+                <form action={adminWithdrawMarketingConsent} className="mt-3 space-y-2">
+                  <input type="hidden" name="userId" value={user.id} />
+                  <label className="block text-xs font-semibold text-gray-700">
+                    How did they ask?
+                    <input name="note" required minLength={3} maxLength={300} placeholder="e.g. phone call to the office, or their email" className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-normal text-gray-900" />
+                  </label>
+                  <button className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700">Withdraw all advertising consent of {user.name || user.email} and email them a notice</button>
+                  <p className="text-[11px] text-gray-500">This cannot be undone here: only they can agree again. The note is kept in the consent log.</p>
+                </form>
+              </details>
             )}
           </section>
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">

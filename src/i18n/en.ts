@@ -419,6 +419,8 @@ export const en = {
       registerSubtitle: "It's free and takes a minute. You go straight back to the article.",
       onboardingSubtitle: "One more step, then you go straight back to the article.",
       continueReading: "Continue reading",
+      /** In place of "Continue with Google" inside Instagram, KakaoTalk and other in-app browsers, where Google blocks it. */
+      inAppGoogle: "To continue with Google, open this page in your phone's browser (⋯ menu → Open in browser). Google sign-in doesn't work inside apps like Instagram or KakaoTalk.",
       termsNote: { a: "By creating an account, you agree to the ", terms: "Terms of Service", b: " and the ", privacy: "Privacy Policy", c: "." },
       termsNoteContinue: { a: "By continuing, you agree to the ", terms: "Terms of Service", b: " and the ", privacy: "Privacy Policy", c: "." },
     },

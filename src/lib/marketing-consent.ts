@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { SITE_ORIGIN } from "@/lib/notify";
 import { sendConsentResultNotice } from "@/lib/marketing-mail";
@@ -12,6 +13,8 @@ import { sendConsentResultNotice } from "@/lib/marketing-mail";
  * - Switching off, unsubscribing or a complaint always withdraws (WITHDRAWN), whatever came before.
  * - Every change to GRANTED or WITHDRAWN is confirmed by email at once (result notice), except spam complaints.
  * - Consents are reminded every two years from the day they were given (src/app/api/cron/marketing).
+ * - Advertising to recent customers without consent leaves out every recorded refusal (refusedAdvertisingEmails).
+ * - Account deletion forgets the address, after marking the person's customer records opted out of email.
  * - Nothing in sign-up depends on consent: recording never throws into the caller.
  * The current state lives in MarketingConsent; every change and every notice is appended to MarketingConsentLog.
  */
@@ -173,12 +176,14 @@ export function maskEmail(email: string): string {
 
 export type ConsentChoices = Partial<Record<ConsentChannel, boolean>>;
 export type ConsentChange = { channel: ConsentChannel; from: ConsentStatus | null; to: ConsentStatus; at: Date };
-export type RecordResult = { ok: boolean; changes: ConsentChange[]; noticeSent: boolean };
+/** `error`: "invalid" for an unusable address or source (retrying cannot help), "failed" when storing it failed. */
+export type RecordResult = { ok: boolean; changes: ConsentChange[]; noticeSent: boolean; error?: "invalid" | "failed" };
 
 /**
  * Records what a person chose, in one transaction: upserts the state per channel (linking the account), and appends a
  * log row for every change. Afterwards, best effort, the result notice for changes to GRANTED or WITHDRAWN. Never
- * throws: sign-up, onboarding and webhooks carry on whatever happens here.
+ * throws: sign-up, onboarding and webhooks carry on whatever happens here. A caller that must not lose a withdrawal
+ * (the Resend webhook) checks `ok` and asks to be called again.
  */
 export async function recordMarketingConsent(input: {
   email: string;
@@ -191,7 +196,7 @@ export async function recordMarketingConsent(input: {
 }): Promise<RecordResult> {
   try {
     const email = normalizeEmail(input.email);
-    if (!email || !(CONSENT_SOURCES as readonly string[]).includes(input.source)) return { ok: false, changes: [], noticeSent: false };
+    if (!email || !(CONSENT_SOURCES as readonly string[]).includes(input.source)) return { ok: false, changes: [], noticeSent: false, error: "invalid" };
     const entries = (Object.entries(input.choices) as Array<[ConsentChannel, unknown]>)
       .filter((entry): entry is [ConsentChannel, boolean] => (CONSENT_CHANNELS as readonly string[]).includes(entry[0]) && typeof entry[1] === "boolean");
     if (!entries.length) return { ok: true, changes: [], noticeSent: false };
@@ -239,7 +244,7 @@ export async function recordMarketingConsent(input: {
     return { ok: true, changes, noticeSent };
   } catch (error) {
     console.error("[marketing-consent] could not record:", error instanceof Error ? error.message : error);
-    return { ok: false, changes: [], noticeSent: false };
+    return { ok: false, changes: [], noticeSent: false, error: "failed" };
   }
 }
 
@@ -314,18 +319,31 @@ export async function sendPendingResultNotices(now: Date = new Date()): Promise<
   return { due: byEmail.size, sent, failed };
 }
 
-/** Account deletion: the address's consent state and its log go with the account. */
-export async function forgetMarketingConsent(email: string | null | undefined): Promise<void> {
-  const address = normalizeEmail(email);
-  if (!address) return;
-  try {
-    await prisma.$transaction([
-      prisma.marketingConsent.deleteMany({ where: { email: address } }),
-      prisma.marketingConsentLog.deleteMany({ where: { email: address } }),
-    ]);
-  } catch (error) {
-    console.error("[marketing-consent] could not forget:", error instanceof Error ? error.message : error);
+type Db = PrismaClient | Prisma.TransactionClient;
+
+/**
+ * Account deletion: the address's consent state and its log go with the account. Leaving counts as withdrawing
+ * advertising consent (KISA guide Q&A 07-10; no advertising after a member leaves, p.19), and once these rows are gone
+ * nothing else would remember a refusal. So first the person's customer records (same address as the student or the
+ * parent, or linked to the account) are marked as opted out of email, as the Resend webhook does for an unsubscribe;
+ * otherwise the next customer audience would treat them as never asked. An administrator can re-enable email in
+ * Customers. Throws on failure: run it in the same transaction as the account deletion, before the account goes (its
+ * linked consent rows cascade with it), so an account is never deleted while its refusal is lost.
+ */
+export async function forgetMarketingConsent(input: { email: string | null | undefined; userId?: string | null }, db: Db = prisma): Promise<{ optedOut: number }> {
+  const address = normalizeEmail(input.email);
+  const match: Prisma.ContactWhereInput[] = [
+    ...(address ? [{ email: { equals: address, mode: "insensitive" as const } }, { parentEmail: { equals: address, mode: "insensitive" as const } }] : []),
+    ...(input.userId ? [{ userId: input.userId }, { parentUserId: input.userId }] : []),
+  ];
+  const optedOut = match.length
+    ? (await db.contact.updateMany({ where: { OR: match, emailOptOutAt: null }, data: { emailOptOutAt: new Date() } })).count
+    : 0;
+  if (address) {
+    await db.marketingConsent.deleteMany({ where: { email: address } });
+    await db.marketingConsentLog.deleteMany({ where: { email: address } });
   }
+  return { optedOut };
 }
 
 /* ---------- reading ---------- */
@@ -355,11 +373,29 @@ export async function advertisableEmails(emails?: string[]): Promise<Set<string>
   return new Set([...byEmail].filter(([, list]) => canSendAdvertising(list)).map(([email]) => email));
 }
 
-/** Addresses that withdrew advertising email (unsubscribe link, profile, Resend, admin): never in any advertising list. */
+/** Addresses that withdrew advertising email (unsubscribe link, profile, Resend, admin): left out of every audience. */
 export async function withdrawnEmails(emails: string[]): Promise<Set<string>> {
   const scope = [...new Set(emails.map((e) => normalizeEmail(e)).filter((e): e is string => Boolean(e)))];
   if (!scope.length) return new Set();
   const rows = await prisma.marketingConsent.findMany({ where: { email: { in: scope }, channel: "EMAIL", status: "WITHDRAWN" }, select: { email: true } });
+  return new Set(rows.map((row) => row.email));
+}
+
+/**
+ * Addresses that were asked and did not agree, or took an agreement back: DECLINED or WITHDRAWN on marketing use or on
+ * advertising email. That covers "받지 않기" on the dashboard question, a box left unticked at sign-up, a profile switch
+ * turned off (either one), the one-click link and Resend. Advertising to recent customers without consent (정보통신망법
+ * 제50조①1호) must leave them all out: 제50조② forbids advertising after a refusal or a withdrawal, the customer
+ * exception included, and a "no" to the marketing-use consent (개인정보 보호법 제22조①7호) says their data may not be
+ * used for marketing at all.
+ */
+export async function refusedAdvertisingEmails(emails: string[]): Promise<Set<string>> {
+  const scope = [...new Set(emails.map((e) => normalizeEmail(e)).filter((e): e is string => Boolean(e)))];
+  if (!scope.length) return new Set();
+  const rows = await prisma.marketingConsent.findMany({
+    where: { email: { in: scope }, channel: { in: [...ASKED_CHANNELS] }, status: { in: ["DECLINED", "WITHDRAWN"] } },
+    select: { email: true },
+  });
   return new Set(rows.map((row) => row.email));
 }
 

@@ -99,10 +99,19 @@ async function adminName(id: string) {
   return admin?.name || admin?.email || "Admin";
 }
 
-/** Records a withdrawal someone asked for by phone or email (People → person). Sends them the result notice. */
+/** Shortest note accepted for an administrator's withdrawal ("how did they ask?"; the form says minLength 3 too). */
+const ADMIN_WITHDRAW_NOTE_MIN = 3;
+
+/**
+ * Records a withdrawal someone asked for by phone or email (People → person → "Withdraw on their request", a two-step
+ * form). The note on how the request came in is required and kept in the consent log, which otherwise records the
+ * withdrawal as the member's own request. Sends them the result notice. Only the member can agree again.
+ */
 export async function adminWithdrawMarketingConsent(formData: FormData) {
   const admin = await requireAdmin();
   const userId = String(formData.get("userId") || "");
+  const how = String(formData.get("note") || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  if (how.length < ADMIN_WITHDRAW_NOTE_MIN) return;
   const user = userId ? await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true } }) : null;
   if (!user) return;
   const existing = await prisma.marketingConsent.findMany({ where: { email: user.email.trim().toLowerCase() }, select: { channel: true } });
@@ -113,7 +122,7 @@ export async function adminWithdrawMarketingConsent(formData: FormData) {
     choices: Object.fromEntries([...channels].filter((c) => (CONSENT_CHANNELS as readonly string[]).includes(c)).map((c) => [c, false])),
     source: "ADMIN",
     actor: await adminName(admin.id),
-    note: "Withdrawn by an administrator on the member's request",
+    note: `On the member's request: ${how}`,
   });
   revalidatePath(`/dashboard/users/${user.id}`);
   revalidatePath("/dashboard/users");

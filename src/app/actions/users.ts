@@ -54,13 +54,15 @@ export async function deleteUser(userId: string) {
   const admin = await requireAdmin();
   if (admin.id === userId) return { success: false, error: "You cannot delete your own administrator account." };
   try {
-    const deleted = await prisma.user.delete({
-      where: { id: userId },
-      select: { email: true },
-    });
-    // The address's advertising consent and its log go with the account (rows linked to it cascade already).
-    await forgetMarketingConsent(deleted.email);
+    await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { id: true, email: true } });
+      // Before the account goes (its linked consent rows cascade with it): the person's customer records keep an email
+      // opt-out, then the address's consent state and log are deleted. One transaction, so a refusal is never lost.
+      await forgetMarketingConsent({ email: user.email, userId: user.id }, tx);
+      await tx.user.delete({ where: { id: userId } });
+    }, { timeout: 20_000 });
     revalidatePath("/dashboard/users");
+    revalidatePath("/dashboard/contacts");
     return { success: true };
   } catch (error) {
     console.error("Failed to delete user:", error);

@@ -14,9 +14,10 @@ import WebinarBanner from "./WebinarBanner";
 const NO_RETURN = /^\/(?:ko\/?)?$|^\/(?:auth|onboarding|unsubscribe)(?:\/|$)/;
 
 /**
- * Sign-in comes back to the page it was opened from (e.g. a members-only article). Read from the address bar, so /ko
+ * "Sign in" comes back to the page it was opened from (e.g. a members-only article). Read from the address bar, so /ko
  * pages keep their prefix; the server render (and hydration) use the plain link. Client navigation re-renders the
- * navbar through usePathname, which reads the address again.
+ * navbar through usePathname, which reads the address again. The mobile menu's "Sign in to portal" goes to the portal,
+ * as it says. Neither counts as the members-only box (that one returns to #continue, see isGateCallback).
  */
 function subscribeToHistory(onChange: () => void) {
   window.addEventListener("popstate", onChange);
@@ -184,7 +185,7 @@ export default function Navbar({ bannerVisible = false }: { bannerVisible?: bool
                 <Link href="/research#open-programs" className="flex items-center justify-center p-3 text-sm font-semibold text-white bg-black rounded-xl">
                   {t.nav.applyNow}
                 </Link>
-                <Link href={signInHref} className="flex items-center justify-center p-3 text-sm font-semibold text-gray-800 border border-gray-200 rounded-xl hover:bg-gray-50">
+                <Link href="/auth/login" className="flex items-center justify-center p-3 text-sm font-semibold text-gray-800 border border-gray-200 rounded-xl hover:bg-gray-50">
                   {t.nav.signInPortal}
                 </Link>
               </>

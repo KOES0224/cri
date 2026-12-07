@@ -414,6 +414,7 @@ export const ko: Dictionary = {
       registerSubtitle: "가입은 무료이고 1분이면 끝나요. 가입하면 읽던 글로 바로 돌아가요.",
       onboardingSubtitle: "한 단계만 더 거치면 읽던 글로 바로 돌아가요.",
       continueReading: "이어서 읽기",
+      inAppGoogle: "Google로 계속하려면 메뉴(⋯)에서 ‘다른 브라우저로 열기’를 눌러 주세요. 인스타그램·카카오톡 같은 앱 안에서는 Google 로그인이 되지 않아요.",
       termsNote: { a: "계정을 만들면 ", terms: "이용약관", b: "과 ", privacy: "개인정보 처리방침", c: "에 동의하는 것으로 봅니다." },
       termsNoteContinue: { a: "계속하면 ", terms: "이용약관", b: "과 ", privacy: "개인정보 처리방침", c: "에 동의하는 것으로 봅니다." },
     },

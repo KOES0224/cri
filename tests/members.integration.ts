@@ -43,7 +43,7 @@ const { POST: register } = require('../src/app/api/auth/register/route');
 const { POST: onboard } = require('../src/app/api/auth/onboard/route');
 const { POST: resendWebhook } = require('../src/app/api/webhooks/resend/route');
 const { GET: marketingCron } = require('../src/app/api/cron/marketing/route');
-const { setMyMarketingConsent, answerMarketingPrompt, unsubscribeByToken, startMemberAudienceSync, pushMemberAudienceBatch, exportAgreedMembersCsv } = require('../src/app/actions/marketing-consent');
+const { setMyMarketingConsent, answerMarketingPrompt, unsubscribeByToken, startMemberAudienceSync, pushMemberAudienceBatch, exportAgreedMembersCsv, adminWithdrawMarketingConsent } = require('../src/app/actions/marketing-consent');
 const { startAudienceSync, pushAudienceBatch } = require('../src/app/actions/contacts');
 const { deleteUser } = require('../src/app/actions/users');
 const { recordMarketingConsent, marketingPromptFor } = require('../src/lib/marketing-consent');
@@ -158,11 +158,29 @@ test('Google onboarding records the boxes; the dashboard question appears only f
   assert.equal(mailsTo(email).length, 1);
   assert.equal(await marketingPromptFor(user.id), null, 'answered: no question');
 
+  // A second submit (a returning member pressing the button while the page loads, another tab) changes nothing, is
+  // no second sign-up and records nothing.
+  const set = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+  assert.ok(set.studentCode);
+  const logCount = (await logs(email)).length;
+  const again = await onboard(post('/api/auth/onboard', { role: 'PARENT', marketingUse: false, marketingEmail: false }));
+  assert.equal(again.status, 409);
+  assert.equal(await again.text(), 'already');
+  const unchanged = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+  assert.deepEqual([unchanged.role, unchanged.studentCode], ['STUDENT', set.studentCode]);
+  assert.equal((await logs(email)).length, logCount);
+  assert.equal(mailsTo(email).length, 1);
+
   // The question itself: "No thanks" records both as declined.
   const askEmail = address('ask');
   emails.push(askEmail);
   const asked = await db.user.create({ data: { email: askEmail, role: 'PARENT' } });
   userIds.push(asked.id);
+  // A parent account is never turned into a student by the onboarding form.
+  session = { user: { id: asked.id, email: askEmail, role: 'PARENT' } };
+  assert.equal((await onboard(post('/api/auth/onboard', { role: 'STUDENT' }))).status, 409);
+  assert.deepEqual(await db.user.findUniqueOrThrow({ where: { id: asked.id }, select: { role: true, studentCode: true } }), { role: 'PARENT', studentCode: null });
+  assert.equal((await rows(askEmail)).length, 0, 'nothing recorded by the refused onboarding');
   const reviewer = await db.user.create({ data: { email: address('reviewer'), role: 'PARENT', paymentReviewer: true } });
   userIds.push(reviewer.id); emails.push(reviewer.email);
   assert.equal(await marketingPromptFor(reviewer.id), null, 'never the payment-review account');
@@ -237,6 +255,26 @@ test('Resend webhook: an unsubscribe withdraws email ads with a notice; a compla
   assert.equal((await resendWebhook(signedWebhook({ type: 'email.complained', data: { to: [complainer.email] } }))).status, 200);
   assert.deepEqual((await rows(complainer.email)).map((x) => [x.channel, x.status, x.source]), [['EMAIL', 'WITHDRAWN', 'RESEND_COMPLAINT'], ['MARKETING_USE', 'GRANTED', 'SIGNUP_FORM']]);
   assert.equal(mailsTo(complainer.email).length, sent, 'no notice to someone who reported spam');
+
+  // A withdrawal that could not be stored (here: the transaction fails, as on a pooler timeout) is not acknowledged,
+  // so Resend delivers the event again; the repeat stores it and sends the notice.
+  const retry = await signUp('retry', { marketingUse: true, marketingEmail: true });
+  const transaction = db.$transaction;
+  (db as any).$transaction = async () => { throw new Error('stub: interactive transaction timed out'); };
+  let status = 0;
+  try {
+    status = (await resendWebhook(signedWebhook({ type: 'contact.updated', data: { email: retry.email, unsubscribed: true } }))).status;
+  } finally {
+    (db as any).$transaction = transaction;
+  }
+  assert.equal(status, 500);
+  assert.deepEqual((await rows(retry.email)).map((x) => x.status), ['GRANTED', 'GRANTED'], 'nothing stored yet');
+  const beforeRetry = mailsTo(retry.email).length;
+  assert.equal((await resendWebhook(signedWebhook({ type: 'contact.updated', data: { email: retry.email, unsubscribed: true } }))).status, 200);
+  assert.deepEqual((await rows(retry.email)).map((x) => [x.channel, x.status, x.source]), [['EMAIL', 'WITHDRAWN', 'RESEND_UNSUBSCRIBE'], ['MARKETING_USE', 'GRANTED', 'SIGNUP_FORM']]);
+  assert.equal(mailsTo(retry.email).length, beforeRetry + 1, 'the result notice goes out with the stored withdrawal');
+  // An address the consent rules cannot use is acknowledged: no repeat could ever store it.
+  assert.equal((await resendWebhook(signedWebhook({ type: 'contact.updated', data: { email: 'someone@localhost', unsubscribed: true } }))).status, 200);
 });
 
 test('2-year reminder cron: sends once per cycle, retries after a failure, lists every consent with its date', async () => {
@@ -307,31 +345,89 @@ test('member audiences and CSV: only agreed members, recomputed on the server; R
   const csv = await exportAgreedMembersCsv();
   assert.ok(csv.csv.includes(agreed) && !csv.csv.includes(address('half')));
 
-  // Customers page: "Advertising email" keeps only addresses that agreed; withdrawn addresses never come back.
+  // A member who agreed to both, then switched off only the marketing-use consent in the profile.
+  const useOff = await signUp('useoff', { marketingUse: true, marketingEmail: true });
+  session = { user: { id: useOff.id, email: useOff.email, role: 'PARENT' } };
+  assert.equal((await setMyMarketingConsent({ MARKETING_USE: false }, 'ko')).ok, true);
+  assert.deepEqual((await rows(useOff.email)).map((x) => [x.channel, x.status]), [['EMAIL', 'GRANTED'], ['MARKETING_USE', 'WITHDRAWN']]);
+  session = { user: { id: admin.id, email: adminEmail, role: 'ADMIN' } };
+
+  // Customers page: who each kind of email may reach.
   const make = async (email: string) => {
     const c = await db.contact.create({ data: { firstName: 'QA', lastName: key, email, programs: { create: { cohortKey: `qa-${key}`, cohortLabel: 'QA cohort', status: 'ENROLLED' } } } });
     contactIds.push(c.id);
   };
-  await make(agreed);
-  await make(address('no'));
-  await make(address('yes'));
-  const ads = await startAudienceSync({ filters: { q: key, status: 'all' }, recipient: 'STUDENT', name: `QA ads ${key}`, purpose: 'ADS' });
-  assert.deepEqual(ads.recipients.map((r: any) => r.email), [agreed]);
-  const info = await startAudienceSync({ filters: { q: key, status: 'all' }, recipient: 'STUDENT', name: `QA info ${key}`, purpose: 'INFO' });
-  assert.deepEqual(info.recipients.map((r: any) => r.email).sort(), [agreed, address('no')].sort(), 'the withdrawn address is left out');
+  const neverAsked = address('customer');
+  emails.push(neverAsked);
+  await make(agreed); // agreed to both
+  await make(address('no')); // left the sign-up boxes unticked
+  await make(address('ask')); // "받지 않기" on the dashboard question
+  await make(useOff.email); // took back the marketing-use consent only
+  await make(address('yes')); // withdrew everything with the one-click link
+  await make(neverAsked); // a customer without an account: never asked
+  const audience = (purpose: string) => startAudienceSync({ filters: { q: key, status: 'all' }, recipient: 'STUDENT', name: `QA ${purpose} ${key}`, purpose });
+  const emailsOf = (sync: any) => sync.recipients.map((r: any) => r.email).sort();
+  const ads = await audience('ADS');
+  assert.deepEqual(emailsOf(ads), [agreed]);
+  // Advertising to recent customers without consent: every recorded "no" is left out (정보통신망법 제50조②).
+  const customers = await audience('CUSTOMER_ADS');
+  assert.deepEqual(emailsOf(customers), [agreed, neverAsked].sort());
+  // Service information: only the address that withdrew advertising email is left out.
+  const service = await audience('SERVICE');
+  assert.deepEqual(emailsOf(service), [agreed, address('no'), address('ask'), useOff.email, neverAsked].sort());
+  // Anything else is treated as advertising to agreed addresses only.
+  assert.deepEqual(emailsOf(await audience('INFO')), [agreed]);
   pushed.length = 0;
   const forged = await pushAudienceBatch(ads.syncId, [{ contactId: 'x', email: address('no'), firstName: 'QA', lastName: key }]);
   assert.deepEqual([forged.added, forged.failed.length, pushed.length], [0, 1, 0]);
+  // The stored kind is re-checked on every batch: a refusal cannot be pushed into the customer audience either.
+  const refusedPush = await pushAudienceBatch(customers.syncId, [{ contactId: 'x', email: address('ask'), firstName: 'QA', lastName: key }, { contactId: 'x', email: neverAsked, firstName: 'QA', lastName: key }]);
+  assert.deepEqual([refusedPush.added, refusedPush.failed.length], [1, 1]);
+  assert.deepEqual(pushed.map((p) => p.email), [neverAsked]);
 });
 
-test('deleting an account forgets its consent state and log, rows without the account link included', async () => {
-  const email = address('yes');
+test('an administrator withdraws on request only with a note on how it came in; the log keeps the note', async () => {
+  const admin = await db.user.findUniqueOrThrow({ where: { email: address('admin') } });
+  session = { user: { id: admin.id, email: admin.email, role: 'ADMIN' } };
+  const member = await signUp('phoned', { marketingUse: true, marketingEmail: true });
+  const form = (fields: Record<string, string>) => { const data = new FormData(); for (const [k, v] of Object.entries(fields)) data.set(k, v); return data; };
+  const sent = mailsTo(member.email).length;
+  await adminWithdrawMarketingConsent(form({ userId: member.id }));
+  await adminWithdrawMarketingConsent(form({ userId: member.id, note: '   ' }));
+  assert.deepEqual((await rows(member.email)).map((x) => x.status), ['GRANTED', 'GRANTED'], 'no note, no withdrawal');
+  await adminWithdrawMarketingConsent(form({ userId: member.id, note: ' Phone call to the office,\n Dec 8 ' }));
+  assert.deepEqual((await rows(member.email)).map((x) => [x.status, x.source]), [['WITHDRAWN', 'ADMIN'], ['WITHDRAWN', 'ADMIN']]);
+  const withdrawals = (await logs(member.email)).filter((l) => l.action === 'WITHDRAW');
+  assert.deepEqual(withdrawals.map((l) => [l.actor, l.note]), Array(2).fill(['QA Admin', "On the member's request: Phone call to the office, Dec 8"]));
+  assert.equal(mailsTo(member.email).length, sent + 1, 'the member gets the result notice');
+  session = { user: { id: member.id, email: member.email, role: 'PARENT' } };
+  await assert.rejects(adminWithdrawMarketingConsent(form({ userId: member.id, note: 'not an administrator' })));
+});
+
+test('deleting an account forgets its consent state and log, and leaves its customer records opted out of email', async () => {
+  const email = address('yes'); // withdrew everything earlier; has a customer record from the audience test
   const user = await db.user.findUniqueOrThrow({ where: { email } });
   await db.marketingConsent.create({ data: { email, channel: 'SMS', status: 'DECLINED', source: 'ADMIN' } });
   assert.ok((await logs(email)).length > 0);
+  // A second customer record where the same person is the parent (stored in another case).
+  const child = await db.contact.create({ data: { firstName: 'QA', lastName: key, email: address('child'), parentEmail: email.toUpperCase(), programs: { create: { cohortKey: `qa-${key}`, cohortLabel: 'QA cohort', status: 'ENROLLED' } } } });
+  contactIds.push(child.id);
   const admin = await db.user.findUniqueOrThrow({ where: { email: address('admin') } });
   session = { user: { id: admin.id, email: admin.email, role: 'ADMIN' } };
+  const others = await db.contact.count({ where: { lastName: key, emailOptOutAt: { not: null } } });
+  assert.equal(others, 0);
   assert.deepEqual(await deleteUser(user.id), { success: true });
   assert.equal((await rows(email)).length, 0);
   assert.equal((await logs(email)).length, 0);
+  // Leaving counts as withdrawing, and the refusal was only in the deleted rows: the customer records keep it.
+  const records = await db.contact.findMany({ where: { lastName: key, emailOptOutAt: { not: null } }, select: { email: true } });
+  assert.deepEqual(records.map((c) => c.email).sort(), [email, address('child')].sort());
+  for (const purpose of ['CUSTOMER_ADS', 'SERVICE']) {
+    const sync = await startAudienceSync({ filters: { q: key, status: 'all' }, recipient: 'BOTH', name: `QA after deletion ${purpose} ${key}`, purpose });
+    const list = sync.recipients.map((r: any) => r.email);
+    assert.ok(!list.includes(email) && !list.includes(address('child')), `${purpose}: the deleted member's address came back`);
+    assert.ok(list.includes(address('old')), `${purpose}: other customers stay mailable`);
+  }
+  // A deletion that fails changes nothing.
+  assert.deepEqual(await deleteUser('no-such-account'), { success: false, error: 'Failed to delete user.' });
 });

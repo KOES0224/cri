@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { articleContent, isArticleCallback, safeCallbackUrl } from "@/lib/auth-input";
+import { authHref, gateContent, isGateCallback, safeCallbackUrl } from "@/lib/auth-input";
 import { applicantRoleFromParam } from "@/lib/applicant";
 import { useT } from "@/i18n/client";
 import { metaTrack } from "@/lib/meta/pixel";
@@ -15,6 +15,10 @@ import MarketingConsentFields, { NO_MARKETING, TermsNote, type MarketingChoices 
 function onboardErrorMessage(code: string, t: Dictionary): string {
   const known: Record<string, string> = t.auth.onboarding.errors;
   return known[code] ?? (code || t.auth.onboarding.generic);
+}
+
+function Spinner() {
+  return <div className="min-h-screen bg-gray-50 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-4 border-gray-200 border-t-black animate-spin" /></div>;
 }
 
 function OnboardingForm() {
@@ -30,11 +34,15 @@ function OnboardingForm() {
   // Optional advertising consents, unticked until the person ticks them (Google sign-ups see them here).
   const [marketing, setMarketing] = useState<MarketingChoices>(NO_MARKETING);
 
-  // Accounts that already chose a role (returning Google users, parents, admins) skip straight to their destination.
+  // Accounts that already chose a role (returning Google users, parents, admins) skip straight to their destination;
+  // signed-out visitors go to sign-in. The form shows only once the session says this account still has to choose,
+  // never while it is loading, so a returning member is not shown the first-time form or able to submit it.
   const onboarded = status === "authenticated" && (session?.user?.role !== "STUDENT" || Boolean(session?.user?.studentCode));
+  const choosing = status === "authenticated" && !onboarded;
   useEffect(() => {
-    if (onboarded) router.replace(callbackUrl);
-  }, [onboarded, callbackUrl, router]);
+    if (status === "unauthenticated") router.replace(authHref("/auth/login", callbackUrl));
+    else if (onboarded) router.replace(callbackUrl);
+  }, [status, onboarded, callbackUrl, router]);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -48,6 +56,12 @@ function OnboardingForm() {
         body: JSON.stringify({ role, marketingUse: marketing.marketingUse, marketingEmail: marketing.marketingEmail, locale }),
       });
 
+      if (res.status === 409) {
+        // This account had already chosen (e.g. in another tab): nothing was changed, so carry on to the destination.
+        router.replace(callbackUrl);
+        router.refresh();
+        return;
+      }
       if (!res.ok) {
         const code = (await res.text()).trim();
         setError(onboardErrorMessage(code, t));
@@ -56,7 +70,7 @@ function OnboardingForm() {
       }
 
       const data = await res.json();
-      trackEvent("sign_up", { role, method: "google", content: articleContent(callbackUrl) });
+      trackEvent("sign_up", { role, method: "google", content: gateContent(callbackUrl) });
       if (data.eventId) metaTrack("CompleteRegistration", data.tracking || { content_name: role.toLowerCase() }, data.eventId);
 
       // Update NextAuth session state locally to avoid needing a hard refresh
@@ -74,7 +88,9 @@ function OnboardingForm() {
   }
 
   const applying = callbackUrl.startsWith("/apply");
-  const reading = !applying && isArticleCallback(callbackUrl);
+  const reading = !applying && isGateCallback(callbackUrl);
+
+  if (!choosing) return <Spinner />;
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
@@ -126,7 +142,7 @@ function OnboardingForm() {
             <div>
               <button
                 type="submit"
-                disabled={loading || onboarded}
+                disabled={loading}
                 className="w-full flex justify-center py-2.5 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-black hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-black transition-colors disabled:opacity-50"
               >
                 {loading ? t.auth.onboarding.submitting : applying ? t.auth.onboarding.continueApply : reading ? t.member.auth.continueReading : t.auth.onboarding.continueDashboard}
@@ -142,7 +158,7 @@ function OnboardingForm() {
 
 export default function OnboardingPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-gray-50 flex items-center justify-center"><div className="w-8 h-8 rounded-full border-4 border-gray-200 border-t-black animate-spin" /></div>}>
+    <Suspense fallback={<Spinner />}>
       <OnboardingForm />
     </Suspense>
   );
