@@ -52,7 +52,7 @@ export default async function InterviewsPage() {
     <header className={ui.pageHeader}>
       <div>
         <h1 className={ui.pageTitle}>Interviews</h1>
-        <p className={ui.pageLead}>Keep the pool of interview times, see who booked which one and cancel a booking if needed. Each applicant can book only the times you tick for them when you send their link (“Pass screening &amp; send interview link” or “Change offered times” on Applications). Times are entered and listed in the time zone chosen under Add interview times (Korea time until you pick another; this browser remembers it), with Korea time in grey when it differs.</p>
+        <p className={ui.pageLead}>Keep the pool of interview times, see who booked which one and cancel a booking if needed. Each applicant can book only the times you tick for them when you send their link (“Pass screening &amp; send interview link” or “Change offered times” on Applications). Times are entered and listed in the time zone chosen under Add interview times (Korea time until you pick another; kept only until this browser tab is closed), with Korea time in grey when it differs.</p>
       </div>
       <Link href="/dashboard/applications-admin?step=SCREENED" prefetch={false} className={ui.btnSecondary}>Passed screening list</Link>
     </header>

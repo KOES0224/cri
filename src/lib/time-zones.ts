@@ -12,12 +12,17 @@ export const KOREA_TIME_ZONE = "Asia/Seoul";
 
 export type ZoneLocale = "ko" | "en";
 
-/** A zone offered in the pickers: its Korean and English names and its abbreviations (standard, daylight). */
-export type ZoneOption = { id: string; ko: string; en: string; abbreviations: readonly [string] | readonly [string, string] };
+/**
+ * A zone offered in the pickers: its Korean and English names and its abbreviations (standard, daylight); a zone
+ * without a well-known one of its own (Taiwan shares "CST" with China and US Central) is labelled by its offset.
+ */
+export type ZoneOption = { id: string; ko: string; en: string; abbreviations?: readonly [string] | readonly [string, string] };
 
 /**
- * The zones the pickers offer (Korea first, then the places families and admissions most often are). A browser zone
- * outside the list still works everywhere: the pickers add it (zoneChoices) and the server accepts any IANA zone.
+ * The zones the pickers offer: Korea first, then the places families and admissions most often are (the US, Europe,
+ * and the Asian and Pacific countries where Korean students often live). A browser zone outside the list still works
+ * everywhere: the pickers add it (zoneChoices) and the server accepts any IANA zone. Toronto and Vancouver are left
+ * out (the same clocks as US Eastern and US Pacific), as is Berlin (Central Europe).
  */
 export const ZONE_OPTIONS: readonly ZoneOption[] = [
   { id: "Asia/Seoul", ko: "한국 시간", en: "Korea", abbreviations: ["KST"] },
@@ -25,13 +30,24 @@ export const ZONE_OPTIONS: readonly ZoneOption[] = [
   { id: "America/Chicago", ko: "미국 중부", en: "US Central", abbreviations: ["CST", "CDT"] },
   { id: "America/Denver", ko: "미국 산악", en: "US Mountain", abbreviations: ["MST", "MDT"] },
   { id: "America/Los_Angeles", ko: "미국 서부", en: "US Pacific", abbreviations: ["PST", "PDT"] },
+  { id: "Pacific/Honolulu", ko: "하와이", en: "Hawaii", abbreviations: ["HST"] },
   { id: "Europe/London", ko: "영국", en: "UK", abbreviations: ["GMT", "BST"] },
   { id: "Europe/Paris", ko: "중부 유럽", en: "Central Europe", abbreviations: ["CET", "CEST"] },
+  { id: "Asia/Dubai", ko: "아랍에미리트", en: "UAE", abbreviations: ["GST"] },
+  { id: "Asia/Kolkata", ko: "인도", en: "India", abbreviations: ["IST"] },
+  { id: "Asia/Bangkok", ko: "태국", en: "Thailand", abbreviations: ["ICT"] },
+  { id: "Asia/Ho_Chi_Minh", ko: "베트남", en: "Vietnam", abbreviations: ["ICT"] },
+  { id: "Asia/Jakarta", ko: "인도네시아 (자카르타)", en: "Indonesia (Jakarta)", abbreviations: ["WIB"] },
   { id: "Asia/Shanghai", ko: "중국", en: "China", abbreviations: ["CST"] },
   { id: "Asia/Hong_Kong", ko: "홍콩", en: "Hong Kong", abbreviations: ["HKT"] },
+  { id: "Asia/Taipei", ko: "대만", en: "Taiwan" },
   { id: "Asia/Singapore", ko: "싱가포르", en: "Singapore", abbreviations: ["SGT"] },
+  { id: "Asia/Kuala_Lumpur", ko: "말레이시아", en: "Malaysia", abbreviations: ["MYT"] },
+  { id: "Asia/Manila", ko: "필리핀", en: "Philippines", abbreviations: ["PHT"] },
   { id: "Asia/Tokyo", ko: "일본", en: "Japan", abbreviations: ["JST"] },
+  { id: "Australia/Perth", ko: "호주 서부", en: "Australia Western", abbreviations: ["AWST"] },
   { id: "Australia/Sydney", ko: "호주 동부", en: "Australia Eastern", abbreviations: ["AEST", "AEDT"] },
+  { id: "Pacific/Auckland", ko: "뉴질랜드", en: "New Zealand", abbreviations: ["NZST", "NZDT"] },
 ];
 
 const DAY_MS = 86400_000;
@@ -154,6 +170,19 @@ export function dateKeyIn(at: Date, zone: string): string {
   return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}`;
 }
 
+/** The calendar day after "2026-12-31" ("2027-01-01"); null for a string that is not a YYYY-MM-DD date. */
+export function nextDateKey(date: string): string | null {
+  const d = DATE_RE.exec(date);
+  if (!d) return null;
+  const next = new Date(Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3]) + 1));
+  return `${pad(next.getUTCFullYear(), 4)}-${pad(next.getUTCMonth() + 1)}-${pad(next.getUTCDate())}`;
+}
+
+/** Tomorrow on the zone's calendar (the forms' first date): the day after the zone's today, whatever the hour. */
+export function tomorrowIn(zone: string, now: Date = new Date()): string {
+  return nextDateKey(dateKeyIn(now, zone)) ?? dateKeyIn(new Date(now.getTime() + DAY_MS), zone);
+}
+
 /** "20:00": the zone's clock (24-hour). */
 export function timeIn(at: Date, zone: string): string {
   const p = zonedParts(at, zone);
@@ -228,10 +257,17 @@ function onDaylightTime(zone: string, at: Date): boolean {
   return zoneOffsetMs(at, zone) > standard;
 }
 
-/** "EST" / "EDT", "KST", "BST" … at that instant: the listed zones' own; otherwise what Intl gives, if it is a word. */
+/**
+ * "EST" / "EDT", "KST", "BST" … at that instant: the listed zones' own (none for a listed zone without one);
+ * otherwise what Intl gives, if it is a word.
+ */
 export function zoneAbbreviation(zone: string, at: Date): string | null {
   const option = zoneOption(zone);
-  if (option) return option.abbreviations.length === 2 && onDaylightTime(zone, at) ? option.abbreviations[1] : option.abbreviations[0];
+  if (option) {
+    const names = option.abbreviations;
+    if (!names) return null;
+    return names.length === 2 && onDaylightTime(zone, at) ? names[1] : names[0];
+  }
   try {
     const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" }).formatToParts(at).find((part) => part.type === "timeZoneName")?.value ?? "";
     return /^[A-Z]{2,5}$/.test(name) ? name : null;
@@ -258,18 +294,63 @@ export function zoneName(zone: string, locale: ZoneLocale): string {
   return /time$/i.test(tag) ? tag : `${tag} time`;
 }
 
-/** "US Eastern (EST, UTC−5)" / "미국 동부 (EST, UTC−5)" at that instant (the abbreviation and offset follow daylight saving). */
-export function zoneLabel(zone: string, locale: ZoneLocale, at: Date = new Date()): string {
+/**
+ * The instants a zone's name describes: one (the day being added, a booked time) or all the times on a list. The
+ * abbreviation and offset can differ between them when the clocks change in that period (EST in early March, EDT
+ * after the second Sunday).
+ */
+export type LabelAt = Date | readonly Date[];
+
+/** The zone's abbreviations and offsets over the instants, in the order they first occur: ["EST", "EDT"], ["UTC−5", "UTC−4"]. */
+function zoneDetailsOver(zone: string, at: LabelAt): { abbreviations: string[]; offsets: string[] } {
+  const instants = at instanceof Date ? [at] : at.length ? at : [new Date()];
+  // One instant per offset is enough: the abbreviation follows the offset.
+  const byOffset = new Map<number, Date>();
+  for (const instant of instants) {
+    const offset = zoneOffsetMs(instant, zone);
+    if (!byOffset.has(offset)) byOffset.set(offset, instant);
+  }
+  const abbreviations: string[] = [], offsets: string[] = [];
+  for (const instant of Array.from(byOffset.values())) {
+    const abbreviation = zoneAbbreviation(zone, instant);
+    if (abbreviation && !abbreviations.includes(abbreviation)) abbreviations.push(abbreviation);
+    offsets.push(utcOffsetLabel(zone, instant));
+  }
+  return { abbreviations, offsets };
+}
+
+/** True when the zone's clock is not on one offset over all these instants (the clocks change between them). */
+export function clocksChangeOver(zone: string, at: readonly Date[]): boolean {
+  return zoneDetailsOver(zone, at).offsets.length > 1;
+}
+
+/** "EST", or "EST/EDT" when the clocks change over the instants; the offset ("UTC+5:45") for a zone without an abbreviation. */
+export function zoneShort(zone: string, at: LabelAt): string {
+  const { abbreviations, offsets } = zoneDetailsOver(zone, at);
+  return abbreviations.length ? abbreviations.join("/") : joinOffsets(offsets);
+}
+
+/** "UTC−5" or, when the clocks change, "UTC−5/−4". */
+function joinOffsets(offsets: string[]): string {
+  return offsets.map((offset, index) => (index ? offset.replace(/^UTC/, "") : offset)).join("/");
+}
+
+/**
+ * "US Eastern (EST, UTC−5)" / "미국 동부 (EST, UTC−5)" at that instant (the abbreviation and offset follow daylight
+ * saving). Over several instants that the clocks change between: "US Eastern (EST/EDT, UTC−5/−4)".
+ */
+export function zoneLabel(zone: string, locale: ZoneLocale, at: LabelAt = new Date()): string {
   const tag = zoneTag(zone, locale);
-  const details = [zoneAbbreviation(zone, at), utcOffsetLabel(zone, at)].filter((part): part is string => Boolean(part) && part !== tag);
+  const { abbreviations, offsets } = zoneDetailsOver(zone, at);
+  const details = [abbreviations.join("/"), joinOffsets(offsets)].filter((part) => Boolean(part) && part !== tag);
   return details.length ? `${tag} (${details.join(", ")})` : tag;
 }
 
 /**
  * What a zone picker offers: ZONE_OPTIONS, then `extra` zones (the current choice, the device's zone) that the list
- * does not already have under another name. Labels are for the instant `at` (a date the times are on).
+ * does not already have under another name. Labels are for `at`: the times on the screen (or the day being added).
  */
-export function zoneChoices(locale: ZoneLocale, at: Date, extra: Array<string | null | undefined> = []): Array<{ id: string; label: string }> {
+export function zoneChoices(locale: ZoneLocale, at: LabelAt, extra: Array<string | null | undefined> = []): Array<{ id: string; label: string }> {
   const ids: string[] = ZONE_OPTIONS.map((option) => option.id);
   for (const zone of extra) if (isSupportedTimeZone(zone) && !ids.some((id) => sameTimeZone(id, zone))) ids.push(zone);
   return ids.map((id) => ({ id, label: zoneLabel(id, locale, at) }));

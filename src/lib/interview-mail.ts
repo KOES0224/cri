@@ -108,8 +108,8 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
       url,
       ``,
       zone
-        ? `- 각 시간은 한국 시간, ${zoneName(zone, "ko")} 순서로 적었습니다. 예약 페이지에서는 원하시는 시간대로 바꿔 보실 수 있습니다.`
-        : `- 위 시간은 한국 시간 기준입니다. 예약 페이지에서는 원하시는 시간대로 바꿔 보실 수 있습니다 (처음에는 접속하신 기기의 시간대로 보여 드립니다).`,
+        ? `- 각 시간은 한국 시간, ${zoneName(zone, "ko")} 순서로 적었습니다. 예약 페이지에서는 미국·유럽·아시아 등 여러 지역의 시간대로도 바꿔 보실 수 있습니다.`
+        : `- 위 시간은 한국 시간 기준입니다. 예약 페이지에서는 미국·유럽·아시아 등 여러 지역의 시간대로 바꿔 보실 수 있습니다 (처음에는 접속하신 기기의 시간대로 보여 드립니다).`,
       `- 페이지에는 지금 예약하실 수 있는 시간만 보입니다.`,
       `- 예약하신 시간은 인터뷰 6시간 전까지 같은 링크에서 바꾸실 수 있습니다.`,
       `- 맞는 시간이 없으시면 이 메일로 회신해 주세요.`,
@@ -129,8 +129,8 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
       url,
       ``,
       zone
-        ? `- Each time is given in Korea time, then in ${zoneName(zone, "en")}; on the page you can show the times in any time zone.`
-        : `- Times are listed in Korea time; on the page you can show them in any time zone (it starts with your device's).`,
+        ? `- Each time is given in Korea time, then in ${zoneName(zone, "en")}; on the page you can also show the times in other time zones (the US, Europe, Asia and more).`
+        : `- Times are listed in Korea time; on the page you can show them in other time zones (the US, Europe, Asia and more; it starts with your device's).`,
       `- The page shows only the times that are still free.`,
       `- You can change the booked time on the same page until 6 hours before the interview.`,
       `- If none of the times work for you, just reply to this email.`,
@@ -151,7 +151,10 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
   });
 }
 
-/** Booking (or change of time) confirmed. The .ics goes along only when Google did not send a calendar invitation. */
+/**
+ * Booking (or change of time) confirmed. The .ics goes along only when Google did not send a calendar invitation.
+ * `timeZone`: the zone the applicant chose on the page; the time is also given in it ("미국 동부 시간: …").
+ */
 export async function sendInterviewBookedMail(input: {
   app: InterviewMailApp;
   slot: InterviewMailSlot;
@@ -163,8 +166,9 @@ export async function sendInterviewBookedMail(input: {
 }) {
   const { app, slot, url, previous } = input;
   const changed = Boolean(previous);
-  const localKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
-  const localEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
+  // The time in the zone the applicant chose on the page, named after it (not "your time": it may be a child's zone).
+  const zoneKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
+  const zoneEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
   const text = lines(
     [
       `안녕하세요, CRI 입학팀입니다.`,
@@ -172,7 +176,7 @@ export async function sendInterviewBookedMail(input: {
       changed ? `${studentKo(app)}의 인터뷰 시간이 아래와 같이 변경되었습니다.` : `${studentKo(app)}의 인터뷰가 예약되었습니다.`,
       ``,
       `일시: ${formatSlotKo(slot.startsAt, slot.endsAt)} (한국 시간)`,
-      localKo ? `현지 시간: ${localKo}` : null,
+      zoneKo,
       previous ? `변경 전: ${formatSlotKo(previous.startsAt, previous.endsAt)}` : null,
       `프로그램: ${app.programTitle}`,
       slot.meetingLink ? `참여 링크: ${slot.meetingLink}` : `참여 링크는 인터뷰 전에 이메일로 따로 보내 드립니다.`,
@@ -190,7 +194,7 @@ export async function sendInterviewBookedMail(input: {
       changed ? `${possessiveEn(app, true)} interview has moved to the time below.` : `${possessiveEn(app, true)} interview is booked.`,
       ``,
       `When: ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
-      localEn ? `Your time: ${localEn}` : null,
+      zoneEn,
       previous ? `Previously: ${formatSlotEn(previous.startsAt, previous.endsAt)}` : null,
       `Program: ${app.programTitle}`,
       slot.meetingLink ? `Join: ${slot.meetingLink}` : `We will email you the meeting link before the interview.`,
@@ -216,13 +220,14 @@ export async function sendInterviewBookedMail(input: {
 /**
  * A booking was cancelled: by the applicant, or by admissions (then with an apology). `url` is the link to choose
  * again, given only while it still offers an open time; without it the email says new times will follow.
- * `timeZone` is the zone the applicant booked from (InterviewSlot.bookedTimeZone), for a "your time" line.
+ * `timeZone` is the zone the applicant chose on the page when booking (InterviewSlot.bookedTimeZone): the time is
+ * also given in it, on a line named after it.
  */
 export async function sendInterviewCancelledMail(input: { app: InterviewMailApp; slot: InterviewMailSlot; url: string | null; by: "applicant" | "admin"; timeZone?: string | null }) {
   const { app, slot, url } = input;
   const ko = `${formatSlotKo(slot.startsAt, slot.endsAt)}, 한국 시간`, en = formatSlotEn(slot.startsAt, slot.endsAt);
-  const localKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
-  const localEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
+  const zoneKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
+  const zoneEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
   const text = lines(
     [
       `안녕하세요, CRI 입학팀입니다.`,
@@ -230,7 +235,7 @@ export async function sendInterviewCancelledMail(input: { app: InterviewMailApp;
       input.by === "admin"
         ? `죄송합니다. 입학팀 사정으로 ${app.studentName ? `${app.studentName} 학생이 ` : ""}예약하신 인터뷰 시간(${ko})을 취소하게 되었습니다. ${url ? "번거로우시겠지만 아래 링크에서 다른 시간을 다시 골라 주세요." : "새로 고르실 수 있는 시간을 곧 이메일로 보내 드리겠습니다."}`
         : `${studentKo(app)}의 인터뷰 예약(${ko})이 취소되었습니다. ${url ? "다른 시간을 고르시려면 아래 링크를 이용해 주세요." : "새로 고르실 수 있는 시간은 입학팀이 곧 이메일로 보내 드리겠습니다."}`,
-      localKo ? `현지 시간: ${localKo}` : null,
+      zoneKo,
       url,
       ``,
       ...SIGN_KO,
@@ -242,7 +247,7 @@ export async function sendInterviewCancelledMail(input: { app: InterviewMailApp;
       input.by === "admin"
         ? `We are sorry: admissions had to cancel the interview time you booked (${en}). ${url ? "Please choose another time here:" : "We will email you new times to choose from shortly."}`
         : `The interview booking for ${en} has been cancelled. ${url ? "To choose another time, use this link:" : "Admissions will email you new times to choose from shortly."}`,
-      localEn ? `Your time: ${localEn}` : null,
+      zoneEn,
       url,
       ``,
       ...SIGN_EN,
@@ -258,13 +263,14 @@ export async function sendInterviewCancelledMail(input: { app: InterviewMailApp;
 }
 
 /**
- * About a day before the interview (sent once per booking by the cron). `timeZone` is the zone the applicant booked
- * from (InterviewSlot.bookedTimeZone), so a family abroad reads the time on its own clock as in the confirmation.
+ * About a day before the interview (sent once per booking by the cron). `timeZone` is the zone the applicant chose on
+ * the page when booking (InterviewSlot.bookedTimeZone), so the family reads the time in that zone too, as in the
+ * confirmation.
  */
 export async function sendInterviewReminderMail(input: { app: InterviewMailApp; slot: InterviewMailSlot; url: string; timeZone?: string | null }) {
   const { app, slot, url } = input;
-  const localKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
-  const localEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
+  const zoneKo = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "ko");
+  const zoneEn = formatInZone(slot.startsAt, slot.endsAt, input.timeZone, "en");
   const text = lines(
     [
       `안녕하세요, CRI 입학팀입니다.`,
@@ -272,7 +278,7 @@ export async function sendInterviewReminderMail(input: { app: InterviewMailApp; 
       `${studentKo(app)}의 인터뷰 일정을 다시 한 번 알려 드립니다.`,
       ``,
       `일시: ${formatSlotKo(slot.startsAt, slot.endsAt)} (한국 시간)`,
-      localKo ? `현지 시간: ${localKo}` : null,
+      zoneKo,
       `프로그램: ${app.programTitle}`,
       slot.meetingLink ? `참여 링크: ${slot.meetingLink}` : `참여 링크는 인터뷰 전에 이메일로 보내 드립니다.`,
       `시간 변경: ${url} (인터뷰 6시간 전까지)`,
@@ -287,7 +293,7 @@ export async function sendInterviewReminderMail(input: { app: InterviewMailApp; 
       `A reminder of ${possessiveEn(app, false)} interview:`,
       ``,
       `When: ${formatSlotEn(slot.startsAt, slot.endsAt)}`,
-      localEn ? `Your time: ${localEn}` : null,
+      zoneEn,
       `Program: ${app.programTitle}`,
       slot.meetingLink ? `Join: ${slot.meetingLink}` : `We will email you the meeting link before the interview.`,
       `Change the time: ${url} (until 6 hours before the interview)`,

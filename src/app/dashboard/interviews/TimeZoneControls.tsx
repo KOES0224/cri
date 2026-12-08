@@ -1,18 +1,21 @@
 "use client";
 
-import { ADMIN_INTERVIEW_ZONE_KEY, useTimeZonePreference } from "@/lib/time-zone-preference";
-import { KOREA_TIME_ZONE, choiceFor, dateKeyIn, formatDayIn, isKoreaTimeZone, sameClockAsKorea, timeIn, zoneChoices, zoneLabel, zoneTag } from "@/lib/time-zones";
+import { useMemo } from "react";
+import { ADMIN_INTERVIEW_ZONE, useTimeZonePreference } from "@/lib/time-zone-preference";
+import { KOREA_TIME_ZONE, choiceFor, dateKeyIn, formatDayIn, isKoreaTimeZone, sameClockAsKorea, timeIn, zoneChoices, zoneLabel, zoneTag, type LabelAt } from "@/lib/time-zones";
 import { ui } from "../_components/admin-ui";
 
 /*
- * Admissions' time zone on the Interviews page and in the "Interview times" dialog: one choice per browser
- * (localStorage "cri-admin-interview-tz", Korea time until chosen). Times are typed and listed in it; Korea time is
- * added in grey wherever the clocks differ. Stored times are instants, so the choice changes nothing on the server.
+ * Time zones on the admin screens. The Interviews page keeps one choice for this browser tab (sessionStorage
+ * "cri-admin-interview-tz", Korea time until chosen and again in a new tab), shared by its form and lists. The
+ * "Interview times" dialog keeps its own, starting in Korea time each time it opens. Times are typed and listed in
+ * the zone; Korea time is added in grey wherever the clocks differ, and a zone other than Korea's is called out in
+ * amber. Stored times are instants, so the choice changes nothing on the server.
  */
 
-/** The admin's chosen zone, shared by every component on the page (Korea time on the server and during hydration). */
+/** The Interviews page's zone, shared by every component on the page (Korea time on the server and during hydration). */
 export function useAdminInterviewZone() {
-  return useTimeZonePreference(ADMIN_INTERVIEW_ZONE_KEY, "korea");
+  return useTimeZonePreference(ADMIN_INTERVIEW_ZONE, "korea");
 }
 
 /** For labels like "Date (…)": "KST" for Korea time, else the zone's English name ("US Eastern"). */
@@ -42,34 +45,46 @@ export function adminTimeText(start: Date, end: Date, zone: string): string {
 }
 
 /**
- * Korea time of new times for the "Creates N times" preview, the Korean day before the first and wherever it
- * changes: "Wed 16 Dec 10:00, 10:30, Thu 17 Dec 00:00". Null when the zone's clock is Korea's.
+ * Start times on one clock for the "Creates N times" preview: "10:00, 10:30, Thu 21 Jan 00:00, …", the day before
+ * each time where it changes (and before the first when `firstDay`). At most `max` times, then "…".
  */
-export function koreaTimesLine(starts: Date[], zone: string, max = 8): string | null {
-  if (starts.every((start) => sameClockAsKorea(start, zone))) return null;
-  let day = "";
+export function clockList(starts: Date[], zone: string, options: { firstDay?: boolean; max?: number } = {}): string {
+  const max = options.max ?? 8;
+  let day = options.firstDay || !starts.length ? "" : dateKeyIn(starts[0], zone);
   const parts = starts.slice(0, max).map((start) => {
-    const key = dateKeyIn(start, KOREA_TIME_ZONE);
-    const label = key !== day ? `${formatDayIn(start, KOREA_TIME_ZONE, "en")} ` : "";
+    const key = dateKeyIn(start, zone);
+    const label = key !== day ? `${formatDayIn(start, zone, "en")} ` : "";
     day = key;
-    return `${label}${timeIn(start, KOREA_TIME_ZONE)}`;
+    return `${label}${timeIn(start, zone)}`;
   });
   return `${parts.join(", ")}${starts.length > max ? ", …" : ""}`;
 }
 
+/** Korea time of new times for the preview, the Korean day before the first and wherever it changes. Null when the zone's clock is Korea's. */
+export function koreaTimesLine(starts: Date[], zone: string, max = 8): string | null {
+  if (starts.every((start) => sameClockAsKorea(start, zone))) return null;
+  return clockList(starts, KOREA_TIME_ZONE, { firstDay: true, max });
+}
+
+/** "Thu 21 Jan" for a "YYYY-MM-DD" day (the calendar's own, whatever the zone). */
+export function dayOfDateKey(date: string): string {
+  return formatDayIn(new Date(`${date}T12:00:00Z`), "UTC", "en");
+}
+
 /**
- * The zone picker: the listed zones, plus this computer's and the current choice when the list lacks them. Its form
- * field is "timeZone". `className` sets the width (full width by default).
+ * The zone picker: the listed zones, plus this computer's and the current choice when the list lacks them. Labels
+ * (EST or EDT …) are for `at`, the times on the screen or the day being added. Its form field is "timeZone".
+ * `className` sets the width (full width by default).
  */
-export function ZoneSelect({ id, zone, device, at, onChange, className = "w-full" }: { id: string; zone: string; device: string | null; at: Date; onChange: (zone: string) => void; className?: string }) {
-  const choices = zoneChoices("en", at, [zone, device]);
+export function ZoneSelect({ id, zone, device, at, onChange, className = "w-full" }: { id: string; zone: string; device: string | null; at: LabelAt; onChange: (zone: string) => void; className?: string }) {
+  const choices = useMemo(() => zoneChoices("en", at, [zone, device]), [at, zone, device]);
   return <select id={id} name="timeZone" value={choiceFor(choices, zone)} onChange={event => onChange(event.target.value)} className={`${ui.select} ${className}`}>
     {choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}{device && choice.id === device && !isKoreaTimeZone(device) ? " · this computer" : ""}</option>)}
   </select>;
 }
 
-/** "US Eastern (EST, UTC−5)": the chosen zone as a heading or lead text gives it. */
-export function adminZoneLabel(zone: string, at: Date = new Date()): string {
+/** "US Eastern (EST, UTC−5)", or "US Eastern (EST/EDT, UTC−5/−4)" over times the clocks change between. */
+export function adminZoneLabel(zone: string, at: LabelAt = new Date()): string {
   return zoneLabel(zone, "en", at);
 }
 

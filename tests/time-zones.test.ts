@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  KOREA_TIME_ZONE, ZONE_OPTIONS, canonicalTimeZone, choiceFor, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatSlotPlainIn, formatTimeIn, isKoreaTimeZone,
-  isSupportedTimeZone, resolveZonedTime, sameClockAsKorea, timeIn, utcOffsetLabel, zoneChoices, zoneLabel, zoneName, zoneTag, zonedToUtc,
+  KOREA_TIME_ZONE, ZONE_OPTIONS, canonicalTimeZone, choiceFor, clocksChangeOver, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatSlotPlainIn, formatTimeIn, isKoreaTimeZone,
+  isSupportedTimeZone, nextDateKey, resolveZonedTime, sameClockAsKorea, timeIn, tomorrowIn, utcOffsetLabel, zoneChoices, zoneLabel, zoneName, zoneShort, zoneTag, zonedToUtc,
 } from '../src/lib/time-zones';
-import { buildSlots, formatSlotKo, kstToUtc } from '../src/lib/interview-slots';
+import { MAX_OVERNIGHT_WINDOW_MINUTES, buildSlots, formatSlotKo, kstToUtc, windowEnd } from '../src/lib/interview-slots';
 import { inviteMailZone } from '../src/lib/interview-mail';
+import { ADMIN_INTERVIEW_ZONE, APPLICANT_INTERVIEW_ZONE } from '../src/lib/time-zone-preference';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const starts = (plan: Parameters<typeof buildSlots>[0], now: Date) => {
@@ -155,8 +156,8 @@ test('zone names: the listed ones, their abbreviation and offset on the day, and
   assert.equal(zoneName('Asia/Seoul', 'ko'), '한국 시간');
   assert.equal(zoneName('Asia/Seoul', 'en'), 'Korea time');
   assert.equal(zoneName('Europe/London', 'en'), 'UK time');
-  // Zones outside the list get the runtime's own name, never an empty label.
-  assert.ok(zoneTag('Asia/Kolkata', 'en').length > 0 && zoneLabel('Asia/Kolkata', 'en', winter).endsWith('UTC+5:30)'), zoneLabel('Asia/Kolkata', 'en', winter));
+  // Zones outside the list get the runtime's own name, never an empty label or the raw id.
+  assert.ok(zoneTag('Asia/Kathmandu', 'en').length > 0 && !zoneTag('Asia/Kathmandu', 'en').includes('/') && zoneLabel('Asia/Kathmandu', 'en', winter).endsWith('UTC+5:45)'), zoneLabel('Asia/Kathmandu', 'en', winter));
   assert.equal(zoneTag('Etc/GMT+5', 'en'), 'UTC−5', 'Etc/GMT+5 is five hours behind UTC');
   // Korea under its other names.
   assert.equal(isKoreaTimeZone('Asia/Seoul'), true);
@@ -179,4 +180,94 @@ test('pickers offer the listed zones plus this device’s when it is missing; th
   assert.equal(inviteMailZone('ROK'), null);
   assert.equal(inviteMailZone('Not/AZone'), null);
   assert.equal(inviteMailZone(undefined), null);
+});
+
+test('a window past midnight ends the next day, for up to 12 hours on the clock', () => {
+  const now = new Date('2026-12-07T00:00:00Z');
+  const eastern = { length: 30, gap: 0, timeZone: 'America/New_York' };
+  // 23:00 to 00:00 in New York: the last half hours before its midnight (13:00–14:00 on the 21st in Korea).
+  assert.deepEqual(starts({ date: '2027-01-20', from: '23:00', to: '00:00', ...eastern }, now), ['2027-01-21T04:00:00.000Z', '2027-01-21T04:30:00.000Z']);
+  // Korean office hours typed in US Eastern time: 19:00 to 04:00 EST is 09:00 to 18:00 KST the next day.
+  const office = buildSlots({ date: '2027-01-20', from: '19:00', to: '04:00', ...eastern, length: 60 }, now);
+  assert.ok('slots' in office);
+  assert.deepEqual(office.slots.map(slot => timeIn(slot.startsAt, 'Asia/Seoul')), ['09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00']);
+  assert.equal(iso(office.slots[8].endsAt), '2027-01-21T09:00:00.000Z', '04:00 EST on the 21st');
+  // The same in US Pacific (16:00 to 01:00 PST), and in Korea time itself.
+  assert.deepEqual(starts({ date: '2027-01-20', from: '16:00', to: '01:00', length: 60, gap: 0, timeZone: 'America/Los_Angeles' }, now).at(-1), '2027-01-21T08:00:00.000Z');
+  assert.deepEqual(starts({ date: '2026-12-16', from: '23:00', to: '01:00', length: 60, gap: 0 }, now), ['2026-12-16T14:00:00.000Z', '2026-12-16T15:00:00.000Z']);
+  // Up to 12 hours; a longer window is far more likely a slip (12:00 to 10:00), and the same start and end make none.
+  assert.equal(MAX_OVERNIGHT_WINDOW_MINUTES, 720);
+  assert.ok('slots' in buildSlots({ date: '2027-01-20', from: '20:00', to: '08:00', ...eastern, length: 60 }, now), 'exactly 12 hours');
+  assert.deepEqual(buildSlots({ date: '2027-01-20', from: '20:00', to: '08:05', ...eastern, length: 60 }, now), { error: 'order' });
+  assert.deepEqual(buildSlots({ date: '2027-01-20', from: '12:00', to: '10:00', ...eastern }, now), { error: 'order' });
+  assert.deepEqual(buildSlots({ date: '2027-01-20', from: '10:00', to: '10:00', ...eastern }, now), { error: 'order' });
+  assert.deepEqual(windowEnd({ date: '2026-12-31', from: '19:00', to: '04:00' }), { date: '2027-01-01', nextDay: true });
+  assert.deepEqual(windowEnd({ date: '2027-01-20', from: '10:00', to: '12:00' }), { date: '2027-01-20', nextDay: false });
+  assert.equal(windowEnd({ date: '2027-01-20', from: '12:00', to: '10:00' }), null);
+  assert.equal(windowEnd({ date: 'soon', from: '19:00', to: '04:00' }), null);
+  // Across the night the clocks go forward: 22:00 EST to 04:00 EDT is five real hours; 02:30 that night does not exist.
+  const spring = buildSlots({ date: '2027-03-13', from: '22:00', to: '04:00', ...eastern, length: 60 }, now);
+  assert.ok('slots' in spring);
+  assert.deepEqual(spring.slots.map(slot => timeIn(slot.startsAt, 'America/New_York')), ['22:00', '23:00', '00:00', '01:00', '03:00']);
+  assert.deepEqual(buildSlots({ date: '2027-03-13', from: '22:00', to: '02:30', ...eastern }, now), { error: 'nonexistent' });
+});
+
+test('the forms start on tomorrow in the chosen zone, not tomorrow in Korea', () => {
+  // 14:00 on 8 December in New York is already 04:00 on the 9th in Korea.
+  const now = new Date('2026-12-08T19:00:00Z');
+  assert.equal(tomorrowIn('America/New_York', now), '2026-12-09');
+  assert.equal(tomorrowIn('Europe/London', now), '2026-12-09');
+  assert.equal(tomorrowIn('Asia/Seoul', now), '2026-12-10');
+  assert.equal(tomorrowIn('America/Los_Angeles', new Date('2026-12-31T23:30:00Z')), '2027-01-01', '15:30 on New Year’s Eve there');
+  // 23:30 on the evening before the clocks go forward (a 23-hour day follows): still the next calendar day.
+  assert.equal(tomorrowIn('America/New_York', new Date('2027-03-14T04:30:00Z')), '2027-03-14');
+  assert.equal(nextDateKey('2028-02-28'), '2028-02-29');
+  assert.equal(nextDateKey('2026-12-31'), '2027-01-01');
+  assert.equal(nextDateKey('31/12/2026'), null);
+});
+
+test('zone names over a list of times give both clocks when they change in between', () => {
+  const mar12 = new Date('2027-03-12T15:00:00Z'), mar16 = new Date('2027-03-16T14:00:00Z');
+  assert.equal(zoneLabel('America/New_York', 'en', [mar12]), 'US Eastern (EST, UTC−5)');
+  assert.equal(zoneLabel('America/New_York', 'en', [mar12, mar16]), 'US Eastern (EST/EDT, UTC−5/−4)');
+  assert.equal(zoneLabel('America/New_York', 'ko', [mar16, mar12]), '미국 동부 (EDT/EST, UTC−4/−5)', 'in the order they occur');
+  assert.equal(zoneLabel('Asia/Seoul', 'en', [mar12, mar16]), 'Korea (KST, UTC+9)');
+  assert.equal(zoneLabel('Europe/London', 'en', [new Date('2027-03-27T12:00:00Z'), new Date('2027-03-29T12:00:00Z')]), 'UK (GMT/BST, UTC+0/+1)');
+  assert.equal(zoneLabel('Australia/Sydney', 'en', [new Date('2027-04-03T00:00:00Z'), new Date('2027-04-05T00:00:00Z')]), 'Australia Eastern (AEDT/AEST, UTC+11/+10)');
+  assert.ok(zoneLabel('America/New_York', 'en', []).startsWith('US Eastern ('), 'no times: labelled for now');
+  assert.equal(clocksChangeOver('America/New_York', [mar12, mar16]), true);
+  assert.equal(clocksChangeOver('America/New_York', [mar16, new Date('2027-07-01T00:00:00Z')]), false);
+  assert.equal(clocksChangeOver('Asia/Seoul', [mar12, mar16]), false);
+  assert.equal(zoneShort('America/New_York', [mar12]), 'EST');
+  assert.equal(zoneShort('America/New_York', [mar12, mar16]), 'EST/EDT');
+  assert.equal(zoneShort('Asia/Taipei', mar12), 'UTC+8', 'a listed zone without an abbreviation of its own');
+  // The picker labels each zone over the times on the screen: the UK has not changed yet on 16 March.
+  const labels = Object.fromEntries(zoneChoices('en', [mar12, mar16]).map(choice => [choice.id, choice.label]));
+  assert.equal(labels['America/New_York'], 'US Eastern (EST/EDT, UTC−5/−4)');
+  assert.equal(labels['Europe/London'], 'UK (GMT, UTC+0)');
+  assert.equal(labels['Asia/Seoul'], 'Korea (KST, UTC+9)');
+});
+
+test('the list offers the zones Korean families abroad often need, under any of their names', () => {
+  const at = new Date('2027-01-15T00:00:00Z');
+  const listed = zoneChoices('en', at).map(choice => choice.id);
+  for (const [id, en, ko] of [['Asia/Ho_Chi_Minh', 'Vietnam', '베트남'], ['Asia/Bangkok', 'Thailand', '태국'], ['Asia/Jakarta', 'Indonesia (Jakarta)', '인도네시아 (자카르타)'], ['Asia/Kolkata', 'India', '인도'], ['Asia/Dubai', 'UAE', '아랍에미리트'], ['Pacific/Auckland', 'New Zealand', '뉴질랜드'], ['Asia/Manila', 'Philippines', '필리핀'], ['Asia/Taipei', 'Taiwan', '대만']]) {
+    assert.ok(listed.includes(id), id);
+    assert.equal(zoneTag(id, 'en'), en);
+    assert.equal(zoneTag(id, 'ko'), ko);
+  }
+  assert.equal(zoneLabel('Asia/Ho_Chi_Minh', 'ko', at), '베트남 (ICT, UTC+7)');
+  assert.equal(zoneLabel('Pacific/Auckland', 'en', at), 'New Zealand (NZDT, UTC+13)');
+  assert.equal(zoneLabel('Pacific/Auckland', 'en', new Date('2027-07-15T00:00:00Z')), 'New Zealand (NZST, UTC+12)');
+  assert.equal(zoneLabel('Asia/Taipei', 'en', at), 'Taiwan (UTC+8)');
+  // Devices name some of them differently (Vietnam as Asia/Saigon, India as Asia/Calcutta): no second entry.
+  assert.equal(zoneTag('Asia/Saigon', 'en'), 'Vietnam');
+  assert.equal(zoneTag('Asia/Calcutta', 'ko'), '인도');
+  assert.deepEqual(zoneChoices('en', at, ['Asia/Saigon', 'Asia/Calcutta']).map(choice => choice.id), listed);
+  assert.equal(new Set(listed.map(id => canonicalTimeZone(id))).size, listed.length, 'no zone listed twice');
+});
+
+test('admissions’ zone is kept only for the browser tab; the applicant’s is remembered', () => {
+  assert.deepEqual(ADMIN_INTERVIEW_ZONE, { key: 'cri-admin-interview-tz', storage: 'session' });
+  assert.deepEqual(APPLICANT_INTERVIEW_ZONE, { key: 'cri-interview-tz', storage: 'local' });
 });

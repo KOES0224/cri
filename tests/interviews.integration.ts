@@ -393,7 +393,10 @@ test('two applicants claiming the same time: exactly one wins and gets the calen
   if (winner === a) {
     // Student and (upper-case duplicate) parent email collapse into one recipient.
     assert.deepEqual(confirmation.to, [emails(2).account, emails(2).student]);
-    assert.match(confirmation.text, /Your time: .*America\/New_York/);
+    // The time in the zone the applicant chose, named after it.
+    assert.ok(confirmation.text.includes(`\n미국 동부 시간: ${formatSlotIn(slot.startsAt, slot.endsAt, 'America/New_York', 'ko')}\n`), confirmation.text);
+    assert.ok(confirmation.text.includes(`\nUS Eastern time: ${formatSlotIn(slot.startsAt, slot.endsAt, 'America/New_York', 'en')}\n`), confirmation.text);
+    assert.ok(!/현지 시간|Your time|America\/New_York/.test(confirmation.text));
   }
   assert.ok(mails.some(m => m.to === 'admissions@example.test' && /\[CRI interview\] booked/.test(m.subject)));
 });
@@ -536,8 +539,8 @@ test('one reminder per booking, about a day ahead, never twice', async () => {
   const reminders = mails.slice(before).filter(m => /Interview reminder/.test(m.subject));
   assert.equal(reminders.length, 1);
   assert.ok(JSON.stringify(reminders[0].to).includes(emails(9).account));
-  assert.match(reminders[0].text, /현지 시간: .*America\/Los_Angeles/);
-  assert.match(reminders[0].text, /Your time: .*America\/Los_Angeles/);
+  assert.ok(reminders[0].text.includes(`\n미국 서부 시간: ${formatSlotIn(soon.startsAt, soon.endsAt, 'America/Los_Angeles', 'ko')}\n`), reminders[0].text);
+  assert.ok(reminders[0].text.includes(`\nUS Pacific time: ${formatSlotIn(soon.startsAt, soon.endsAt, 'America/Los_Angeles', 'en')}\n`), reminders[0].text);
   assert.ok((await db.interviewSlot.findUniqueOrThrow({ where: { id: soon.id } })).reminderSentAt);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: lateSlot.id } })).reminderSentAt, null);
   assert.equal((await interviews.sendDueReminders(now)).sent, 0);
@@ -1268,12 +1271,27 @@ test('times typed in another time zone are stored as the instants they name; unk
   assert.equal(seoul.success, true, 'an empty zone is Korea time');
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: seoul.ids[0] } })).startsAt.toISOString(), `${year}-01-23T00:00:00.000Z`);
 
+  // A window past midnight ends the next day: 23:00 to 00:00 in New York (the last half hours before its midnight),
+  // and Korean office hours typed in US Eastern time, 19:00 to 04:00 (09:00 to 18:00 the next day in Korea).
+  assert.deepEqual(await interviewActions.createInterviewSlots({}, form({ date: `${year}-01-26`, from: '23:00', to: '00:00', timeZone: 'America/New_York' })), { ok: true, created: 2 });
+  assert.deepEqual((await between(`${year}-01-27T03:00:00Z`, `${year}-01-27T06:00:00Z`)).map(slot => slot.startsAt.toISOString()), [`${year}-01-27T04:00:00.000Z`, `${year}-01-27T04:30:00.000Z`]);
+  const office = await adminActions.addInterviewTimes({ date: `${year}-01-27`, from: '19:00', to: '04:00', length: 60, gap: 0, timeZone: 'America/New_York' });
+  assert.equal(office.success, true, JSON.stringify(office));
+  const officeSlots = await db.interviewSlot.findMany({ where: { id: { in: office.ids } }, orderBy: { startsAt: 'asc' } });
+  assert.equal(officeSlots.length, 9);
+  assert.deepEqual([officeSlots[0].startsAt.toISOString(), officeSlots[8].endsAt.toISOString()], [`${year}-01-28T00:00:00.000Z`, `${year}-01-28T09:00:00.000Z`]);
+  // Past midnight for more than 12 hours is taken for a slip and refused.
+  assert.equal((await adminActions.addInterviewTimes({ date: `${year}-01-29`, from: '12:00', to: '10:00', length: 60, gap: 0, timeZone: 'America/New_York' })).error, 'The end time must be after the start time. A window can run past midnight into the next day for up to 12 hours (e.g. 19:00 to 04:00).');
+
   // The night the clocks go forward, 02:00–02:59 does not exist in New York: refused, saying which time and why.
   const spring = nthSunday(year, 3, 2);
   const skipped = await adminActions.addInterviewTimes({ date: spring, from: '02:30', to: '04:00', length: 30, gap: 0, timeZone: 'America/New_York' });
   assert.equal(skipped.success, false);
   assert.equal(skipped.error, `02:30 on ${spring} does not exist in US Eastern (America/New_York): the clocks go forward an hour that night. Choose times outside the skipped hour.`);
   assert.match((await interviewActions.createInterviewSlots({}, form({ date: spring, from: '01:00', to: '02:15', timeZone: 'America/New_York' }))).error, /^02:15 on .* does not exist in US Eastern/);
+  // A window from the evening before ends in the skipped hour: the message names the day it ends on.
+  const eve = new Date(Date.parse(`${spring}T12:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+  assert.equal((await adminActions.addInterviewTimes({ date: eve, from: '22:00', to: '02:30', length: 30, gap: 0, timeZone: 'America/New_York' })).error, `02:30 on ${spring} does not exist in US Eastern (America/New_York): the clocks go forward an hour that night. Choose times outside the skipped hour.`);
   assert.equal((await between(`${spring}T00:00:00Z`, `${spring}T23:59:00Z`)).length, 0, 'nothing added');
   // The night they go back, 01:30 happens twice: the first (EDT) is taken, and the times follow in real time.
   const fall = nthSunday(year, 11, 1);
@@ -1298,6 +1316,7 @@ test('the invitation lists each time in Korea time and in the zone the dialog sh
     assert.ok(en.includes(`- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)} (Korea time) · ${formatSlotIn(slot.startsAt, slot.endsAt, 'America/New_York', 'en')} (US Eastern)`), 'English line, both zones');
   }
   assert.match(ko, /각 시간은 한국 시간, 미국 동부 시간 순서로 적었습니다/);
+  assert.ok(!/원하시는 시간대|any time zone/.test(invitation.text), 'the page offers many zones, not every one');
 
   // New times, shown in UK time: the follow-up lists them in Korea and UK time.
   const changed = await adminActions.sendInterviewLink(app.id, [t2.id, t3.id], 'Europe/London');
@@ -1337,8 +1356,8 @@ test('the invitation lists each time in Korea time and in the zone the dialog sh
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: t3.id } })).bookedTimeZone, 'America/Chicago');
   const confirmation = mails.find(mail => mail.subject.includes('Interview confirmed') && mail.idempotencyKey && mail.text.includes(formatSlotKo(t3.startsAt, t3.endsAt)))!;
   assert.ok(confirmation, 'confirmation sent');
-  assert.match(confirmation.text, /현지 시간: .*\(America\/Chicago\)/);
-  assert.match(confirmation.text, /Your time: .*\(America\/Chicago\)/);
+  assert.ok(confirmation.text.includes(`미국 중부 시간: ${formatSlotIn(t3.startsAt, t3.endsAt, 'America/Chicago', 'ko')}`), confirmation.text);
+  assert.ok(confirmation.text.includes(`US Central time: ${formatSlotIn(t3.startsAt, t3.endsAt, 'America/Chicago', 'en')}`), confirmation.text);
   // A zone the server does not know is not kept.
   assert.equal((await interviewActions.bookInterviewTime(link.inviteRef(token), t2.id, 'Not/AZone')).ok, true);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: t2.id } })).bookedTimeZone, null);

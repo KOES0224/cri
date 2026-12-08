@@ -5,7 +5,7 @@ import { SITE_ORIGIN } from "@/lib/notify";
 import { splitEmails, validEmail } from "@/lib/contacts";
 import { stepFields, stepOf, stepWhere } from "@/lib/application-pipeline";
 import { AUTOMATIC_ACTOR, changeApplication } from "@/lib/application-workflow";
-import { BOOKING_LEAD_MS, MAX_OFFERED_TIMES, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, formatSlotPlainEn, kstDateKey, reminderDue, validTimeZone, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
+import { BOOKING_LEAD_MS, MAX_OFFERED_TIMES, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, formatSlotPlainEn, kstDateKey, reminderDue, validTimeZone, windowEnd, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
 import { KOREA_TIME_ZONE, formatSlotPlainIn, isKoreaTimeZone, resolveZonedTime, zoneTag } from "@/lib/time-zones";
 import { RELEASED_SLOT } from "@/lib/interview-rules";
 import { validInviteToken } from "@/lib/interview-link";
@@ -300,7 +300,7 @@ export async function interviewOfferFor(applicationId: string, now = new Date())
 const PLAN_ERRORS: Record<SlotPlanError, string> = {
   date: "Enter a valid date.",
   time: "Enter the start and end times as HH:MM.",
-  order: "The end time must be after the start time.",
+  order: "The end time must be after the start time. A window can run past midnight into the next day for up to 12 hours (e.g. 19:00 to 04:00).",
   length: "Choose an interview length of 15, 20, 30, 45 or 60 minutes.",
   gap: "Choose a gap of 0, 5, 10 or 15 minutes.",
   none: "No interview fits between those times. Make the window longer or the interviews shorter.",
@@ -310,16 +310,26 @@ const PLAN_ERRORS: Record<SlotPlanError, string> = {
   zone: "Choose a valid time zone.",
 };
 
-/** What the admin is told, naming the times the clocks skip ("02:30 on 2027-03-14 does not exist in US Eastern …"). */
+/**
+ * What the admin is told, naming the times the clocks skip and their days ("02:30 on 2027-03-14 does not exist in US
+ * Eastern …"; the end of a window past midnight is on the next day).
+ */
 function planError(plan: SlotPlan, error: SlotPlanError): string {
   if (error !== "nonexistent") return PLAN_ERRORS[error];
   const zone = plan.timeZone || KOREA_TIME_ZONE;
-  const skipped = Array.from(new Set([plan.from, plan.to])).filter((time) => {
-    const resolved = resolveZonedTime(plan.date, time, zone);
-    return !resolved.ok && resolved.error === "nonexistent";
-  });
+  const endDate = windowEnd(plan)?.date ?? plan.date;
+  const ends = [{ date: plan.date, time: plan.from }, { date: endDate, time: plan.to }];
+  const skipped = ends
+    .filter((end, index) => !(index === 1 && end.date === ends[0].date && end.time === ends[0].time))
+    .filter((end) => {
+      const resolved = resolveZonedTime(end.date, end.time, zone);
+      return !resolved.ok && resolved.error === "nonexistent";
+    });
   if (!skipped.length) return PLAN_ERRORS.nonexistent;
-  return `${skipped.join(" and ")} on ${plan.date} ${skipped.length === 1 ? "does" : "do"} not exist in ${zoneTag(zone, "en")} (${zone}): the clocks go forward an hour that night. Choose times outside the skipped hour.`;
+  const named = skipped.every((end) => end.date === skipped[0].date)
+    ? `${skipped.map((end) => end.time).join(" and ")} on ${skipped[0].date}`
+    : skipped.map((end) => `${end.time} on ${end.date}`).join(" and ");
+  return `${named} ${skipped.length === 1 ? "does" : "do"} not exist in ${zoneTag(zone, "en")} (${zone}): the clocks go forward an hour that night. Choose times outside the skipped hour.`;
 }
 
 /** A time for admin messages: Korea time, with the zone the admin typed in first when it is another one. */

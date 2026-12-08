@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { CalendarCheck, CalendarPlus, CheckCircle2, Globe2, Video } from "lucide-react";
 import { bookInterviewTime, cancelInterviewTime } from "@/app/actions/interviews";
 import { getDictionary, type Locale } from "@/i18n/config";
-import { APPLICANT_INTERVIEW_ZONE_KEY, useTimeZonePreference } from "@/lib/time-zone-preference";
-import { KOREA_TIME_ZONE, choiceFor, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatTimeIn, sameClockAsKorea, sameTimeZone, zoneChoices, zoneName } from "@/lib/time-zones";
+import { APPLICANT_INTERVIEW_ZONE, useTimeZonePreference } from "@/lib/time-zone-preference";
+import { KOREA_TIME_ZONE, choiceFor, clocksChangeOver, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatTimeIn, sameClockAsKorea, sameTimeZone, zoneChoices, zoneName, zoneShort } from "@/lib/time-zones";
 
 type Slot = { id: string; startsAt: string; endsAt: string };
 /** `rebookable`: after cancelling, something could be booked again (another offered time, or this one, 12+ hours ahead). */
@@ -18,13 +18,14 @@ type Flash = "booked" | "moved" | "cancelled" | null;
  * page. `slots` are the times admissions offered with this link that can still be booked (the booked one excluded).
  * Times are shown in the zone the applicant picks above them (the device's zone until they pick one; kept in this
  * browser), grouped by that zone's days, with Korea time under each when the clocks differ. The server renders Korea
- * time and the page switches right after it loads. The zone picked is sent with the booking, for the emails'
- * "your time" lines.
+ * time and the page switches right after it loads. The zone picked is sent with the booking: the emails then give
+ * the time in it too. The zone names (EST or EDT …) are those of the booked time, or of the times listed; when the
+ * clocks change between those, each day heading names its own.
  */
 export default function InterviewPicker({ inviteRef, locale, firstName, programTitle, booking, slots }: { inviteRef: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
   const t = getDictionary(locale).interview;
   const router = useRouter();
-  const { zone, device, setZone } = useTimeZonePreference(APPLICANT_INTERVIEW_ZONE_KEY, "device");
+  const { zone, device, setZone } = useTimeZonePreference(APPLICANT_INTERVIEW_ZONE, "device");
   const [selected, setSelected] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [busy, setBusy] = useState<"book" | "cancel" | null>(null);
@@ -35,6 +36,10 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   // A slot that disappeared after a refresh (taken by someone else) is no longer selected.
   useEffect(() => { if (selected && !slots.some(slot => slot.id === selected)) setSelected(null); }, [slots, selected]);
 
+  // The times listed, and whether the zone's clocks change between them (then each day heading says EST or EDT …).
+  const listed = useMemo(() => slots.map(slot => new Date(slot.startsAt)), [slots]);
+  const listChanges = useMemo(() => listed.length > 1 && clocksChangeOver(zone, listed), [listed, zone]);
+
   // Days of the zone shown (the slots come sorted by time).
   const days = useMemo(() => {
     const groups = new Map<string, { label: string; slots: Slot[] }>();
@@ -44,8 +49,9 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
       if (!groups.has(key)) groups.set(key, { label: formatDayIn(start, zone, locale), slots: [] });
       groups.get(key)!.slots.push(slot);
     }
-    return Array.from(groups.entries());
-  }, [slots, locale, zone]);
+    const list = Array.from(groups.entries());
+    return listChanges ? list.map(([key, day]) => [key, { ...day, label: `${day.label} · ${zoneShort(zone, day.slots.map(slot => new Date(slot.startsAt)))}` }] as const) : list;
+  }, [slots, locale, zone, listChanges]);
 
   const differs = (slot: Slot) => !sameClockAsKorea(new Date(slot.startsAt), zone) || !sameClockAsKorea(new Date(slot.endsAt), zone);
   /** "오후 8:00–8:30" in the zone shown. */
@@ -66,10 +72,12 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   const selectedSlot = selected ? slots.find(slot => slot.id === selected) ?? null : null;
 
   // The zone picker: the listed zones plus this device's (named as such) and the current choice when the list lacks
-  // them; their abbreviations (EST or EDT …) are those of the first time on the page.
-  const labelAt = slots[0]?.startsAt ?? booking?.startsAt ?? null;
-  const choices = labelAt ? zoneChoices(locale, new Date(labelAt), [zone, device]) : [];
-  const zonePicker = labelAt && (
+  // them; their abbreviations (EST or EDT …) are those of the booked time on its page, else of the times listed.
+  const showsBooking = Boolean(booking && !changing);
+  const bookingStart = booking?.startsAt, bookingEnd = booking?.endsAt;
+  const labelAt = useMemo(() => (showsBooking && bookingStart && bookingEnd ? [new Date(bookingStart), new Date(bookingEnd)] : listed), [showsBooking, bookingStart, bookingEnd, listed]);
+  const choices = useMemo(() => (labelAt.length ? zoneChoices(locale, labelAt, [zone, device]) : []), [labelAt, locale, zone, device]);
+  const zonePicker = labelAt.length > 0 && (
     <div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <label htmlFor="interview-zone" className="flex items-center gap-1.5 text-sm font-semibold text-slate-700"><Globe2 className="h-4 w-4 text-blue-700" aria-hidden="true" />{t.zoneLabel}</label>

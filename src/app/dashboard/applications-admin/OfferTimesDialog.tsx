@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarPlus, Check, Copy, Loader2, Mail, Users, X } from "lucide-react";
 import { addInterviewTimes, getInterviewOffer, type InterviewOfferData } from "@/app/actions/adminApplications";
-import { MAX_OFFERED_TIMES, SLOT_GAPS, SLOT_LENGTHS, buildSlots, kstDateKey } from "@/lib/interview-slots";
-import { dateKeyIn, formatDayIn, isKoreaTimeZone, timeIn, zoneName, zonedParts, zonedToUtc } from "@/lib/time-zones";
+import { MAX_OFFERED_TIMES, SLOT_GAPS, SLOT_LENGTHS, buildSlots } from "@/lib/interview-slots";
+import { KOREA_TIME_ZONE, clocksChangeOver, dateKeyIn, formatDayIn, isKoreaTimeZone, tomorrowIn, zoneName, zoneShort, zonedParts } from "@/lib/time-zones";
+import { useDeviceTimeZone } from "@/lib/time-zone-preference";
 import { formatKST } from "@/lib/formatKST";
 import { ui, tone } from "../_components/admin-ui";
-import { previewProblem } from "../interviews/SlotForm";
-import { ZoneSelect, ZonedRange, adminTimeText, adminZoneLabel, adminZoneName, koreaTimesLine, useAdminInterviewZone } from "../interviews/TimeZoneControls";
+import { nextDayNote, previewInstants, previewProblem } from "../interviews/SlotForm";
+import { ZoneSelect, ZonedRange, adminTimeText, adminZoneLabel, adminZoneName, clockList, koreaTimesLine } from "../interviews/TimeZoneControls";
 
 export type OfferAction = "email" | "copy";
 /**
@@ -27,13 +28,14 @@ const others = (time: Time) => time.alsoOfferedTo.map(entry => `${entry.name}${e
  * scheduling link with them or copies it (for KakaoTalk). One dialog for every way a link goes out: Pass screening &
  * send interview link, Send / Resend / Copy link and Change offered times on Applications, and the sheet's move to
  * Passed screening. Lists the bookable open times for the application's program (and any program) by day, in the
- * time zone chosen at the top (Korea time until another is picked; shared with the Interviews page and remembered in
- * this browser), with Korea time in grey when it differs; a time already offered to other applicants says so (the
- * first to book takes it). "Add times" creates pool times in that zone with the interviews page's rules (and, like it,
- * an optional fixed meeting link: prefilled with the last one used when Google Calendar is not connected, since
- * bookings then get no Meet link) and ticks them. The zone goes to `onSubmit`: an emailed link lists each time in Korea
- * time and, for another zone, in that zone too. A changed link starts from its offered times that are still open; a
- * new one starts with nothing ticked. Nothing is sent without at least one time (the server checks it too).
+ * time zone chosen at the top, with Korea time in grey when it differs; a time already offered to other applicants
+ * says so (the first to book takes it). The zone is this dialog's own: it opens in Korea time every time, so a zone
+ * picked for one applicant never reaches another one's email, and one other than Korea's is called out in amber.
+ * "Add times" creates pool times in that zone with the interviews page's rules (and, like it, an optional fixed
+ * meeting link: prefilled with the last one used when Google Calendar is not connected, since bookings then get no
+ * Meet link) and ticks them. The zone goes to `onSubmit`: an emailed link lists each time in Korea time and, for
+ * another zone, in that zone too. A changed link starts from its offered times that are still open; a new one starts
+ * with nothing ticked. Nothing is sent without at least one time (the server checks it too).
  */
 export default function OfferTimesDialog({ applicationId, studentName, movesStep, onSubmit, onSkip, onClose }: {
   applicationId: string;
@@ -56,13 +58,17 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
   const panel = useRef<HTMLDivElement>(null);
   const linkField = useRef<HTMLInputElement>(null);
 
-  // The zone the times are listed, added and emailed in (the admin's choice, shared with the Interviews page).
-  const { zone, device, setZone } = useAdminInterviewZone();
+  // The zone the times are listed, added and emailed in: Korea time each time the dialog opens (nothing remembered).
+  const [zone, setZone] = useState(KOREA_TIME_ZONE);
+  const device = useDeviceTimeZone();
   const korea = isKoreaTimeZone(zone);
 
-  // "Add times": the same fields and rules as the interviews page, in the chosen zone.
+  // "Add times": the same fields and rules as the interviews page, in the chosen zone. The date starts as tomorrow in
+  // that zone and follows it until the admin picks one.
   const [addOpen, setAddOpen] = useState(false);
-  const [date, setDate] = useState(() => kstDateKey(new Date(Date.now() + 86400_000)));
+  const [now] = useState(() => new Date());
+  const [typedDate, setTypedDate] = useState<string | null>(null);
+  const date = typedDate ?? tomorrowIn(zone, now);
   const [from, setFrom] = useState("10:00");
   const [to, setTo] = useState("12:00");
   const [length, setLength] = useState(30);
@@ -71,8 +77,14 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
   const [addNote, setAddNote] = useState<{ text: string; ok: boolean } | null>(null);
   const preview = useMemo(() => buildSlots({ date, from, to, length, gap, timeZone: zone }), [date, from, to, length, gap, zone]);
   const previewKorea = "slots" in preview ? koreaTimesLine(preview.slots.map(slot => slot.startsAt), zone) : null;
-  // The zone names (EST or EDT …): those of the first listed time, else of the day being added.
-  const labelAt = useMemo(() => (data?.times[0] ? new Date(data.times[0].startsAt) : zonedToUtc(date, "12:00", zone) ?? new Date()), [data, date, zone]);
+  const previewNextDay = "slots" in preview ? nextDayNote({ date, from, to }, zone) : null;
+  // The zone names (EST or EDT …) are given for what is on screen: the listed times and, while "Add times" is open,
+  // the times being added ("EST/EDT" when the clocks change between them).
+  const listed = useMemo(() => (data?.times ?? []).map(time => new Date(time.startsAt)), [data]);
+  const adding = useMemo(() => previewInstants(preview, date, zone, now), [preview, date, zone, now]);
+  const labelAt = useMemo(() => (addOpen || !listed.length ? [...listed, ...adding] : listed), [addOpen, listed, adding]);
+  // When the clocks change between the listed times, each day heading names its own (EST or EDT).
+  const listChanges = useMemo(() => listed.length > 1 && clocksChangeOver(zone, listed), [listed, zone]);
 
   useEffect(() => {
     let live = true;
@@ -111,8 +123,9 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
       if (!groups.has(key)) groups.set(key, { key, label: `${formatDayIn(start, zone, "en")} ${zonedParts(start, zone).year}`, times: [] });
       groups.get(key)!.times.push(time);
     }
-    return Array.from(groups.values());
-  }, [data, zone]);
+    const list = Array.from(groups.values());
+    return listChanges ? list.map(day => ({ ...day, label: `${day.label} · ${zoneShort(zone, day.times.map(time => new Date(time.startsAt)))}` })) : list;
+  }, [data, zone, listChanges]);
 
   // Only times still on the list count (one that was booked meanwhile drops out after a reload).
   const chosen = useMemo(() => (data?.times ?? []).filter(time => selected.has(time.id)).map(time => time.id), [data, selected]);
@@ -226,8 +239,8 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-4">
                 <label htmlFor="offer-zone" className="text-xs font-semibold text-slate-600">Time zone</label>
                 <ZoneSelect id="offer-zone" zone={zone} device={device} at={labelAt} onChange={setZone} className="min-w-0 flex-1 sm:max-w-xs" />
-                {!korea && <span className="text-[11px] text-slate-500">The email lists each time in Korea time and {zoneName(zone, "en")}.</span>}
               </div>
+              {!korea && <p className="mx-5 mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">Not Korea time: the times below are shown and added in {zoneName(zone, "en")}. An emailed link lists each time in Korea time and {zoneName(zone, "en")}. This dialog opens in Korea time again next time.</p>}
               <div className="space-y-1.5 px-5 pt-3 text-xs leading-relaxed text-slate-600">
                 <p>{status}</p>
                 <p className="text-slate-500">A time can be offered to several applicants: whoever books it first gets it, and it disappears from the others’ choices.</p>
@@ -241,7 +254,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
                 {addOpen && (
                   <div className="space-y-3 border-t border-slate-200 px-4 py-3">
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                      <div className="col-span-2 sm:col-span-1"><label htmlFor="offer-date" className={ui.label}>Date ({adminZoneName(zone)})</label><input id="offer-date" type="date" value={date} min={dateKeyIn(new Date(), zone)} onChange={event => setDate(event.target.value)} className={ui.input} /></div>
+                      <div className="col-span-2 sm:col-span-1"><label htmlFor="offer-date" className={ui.label}>Date ({korea ? "KST" : `${adminZoneName(zone)}, ${zoneShort(zone, adding)}`})</label><input id="offer-date" type="date" value={date} min={dateKeyIn(new Date(), zone)} onChange={event => setTypedDate(event.target.value)} className={ui.input} /></div>
                       <div><label htmlFor="offer-from" className={ui.label}>From</label><input id="offer-from" type="time" step={300} value={from} onChange={event => setFrom(event.target.value)} className={ui.input} /></div>
                       <div><label htmlFor="offer-to" className={ui.label}>To</label><input id="offer-to" type="time" step={300} value={to} onChange={event => setTo(event.target.value)} className={ui.input} /></div>
                       <div><label htmlFor="offer-length" className={ui.label}>Length</label><select id="offer-length" value={length} onChange={event => setLength(Number(event.target.value))} className={`${ui.select} w-full`}>{SLOT_LENGTHS.map(n => <option key={n} value={n}>{n} min</option>)}</select></div>
@@ -254,8 +267,9 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="text-xs text-slate-500" aria-live="polite">
-                        <p>{"slots" in preview ? `Creates ${plural(preview.slots.length, "time")}${korea ? "" : ` (${adminZoneName(zone)})`}: ${preview.slots.slice(0, 8).map(slot => timeIn(slot.startsAt, zone)).join(", ")}${preview.slots.length > 8 ? ", …" : ""}` : previewProblem(preview.error, adminZoneName(zone))}</p>
-                        {previewKorea && <p className="mt-0.5 text-slate-400">Korea time: {previewKorea}</p>}
+                        <p>{"slots" in preview ? `Creates ${plural(preview.slots.length, "time")}${korea ? "" : ` (${adminZoneName(zone)})`}: ${clockList(preview.slots.map(slot => slot.startsAt), zone)}` : previewProblem(preview.error, adminZoneName(zone))}</p>
+                        {previewNextDay && <p className="mt-0.5 font-medium text-amber-700">{previewNextDay}</p>}
+                        {previewKorea && <p className="mt-0.5 text-slate-600">Korea time: {previewKorea}</p>}
                       </div>
                       <button type="button" onClick={() => void addTimes()} disabled={Boolean(busy) || !("slots" in preview)} className={ui.btnSecondary}>{busy === "add" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <CalendarPlus className="h-4 w-4" aria-hidden="true" />}Add times</button>
                     </div>
@@ -317,6 +331,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
               <button type="button" onClick={() => void submit("email")} disabled={Boolean(busy) || !data || !chosen.length || tooMany} className={ui.btnPrimary}>{busy === "email" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Mail className="h-4 w-4" aria-hidden="true" />}{chosen.length ? `Email ${plural(chosen.length, "time")} to the applicant` : "Email times to the applicant"}</button>
             </div>
             <p className="mt-2 text-right text-xs text-slate-500">{chosen.length === 0 ? "Tick at least one time. " : ""}{movesStep ? "Emailing or copying also moves the application to Passed screening." : "Nothing changes until you email or copy the link."}</p>
+            {!korea && <p className="mt-1 text-right text-xs font-medium text-amber-700">The email gives each time in Korea time and in {zoneName(zone, "en")}.</p>}
           </div>
         </>}
       </div>

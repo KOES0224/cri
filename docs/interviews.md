@@ -24,7 +24,8 @@ account has no application for that program.
 ## Interview flow
 
 1. Add interview times to the pool at `/dashboard/interviews` (in Korea time, or in another time zone chosen above
-   the date: see Time zones below; overlapping times are refused). Adding a time offers it to nobody yet.
+   the date: see Time zones below; a window may run past midnight for up to 12 hours; overlapping times are
+   refused). Adding a time offers it to nobody yet.
 2. On an Applied row, **Pass screening & send interview link** opens the **Interview times** dialog
    (`src/app/dashboard/applications-admin/OfferTimesDialog.tsx`, also used by the full-screen sheet): it lists the
    bookable open times (not booked, more than 12 hours ahead, for the application's program or any program) by day in
@@ -72,14 +73,28 @@ database) and, if their interviews already happened, move them with `--apply`.
 Interview times are stored as instants (UTC); a time zone only changes how they are typed and read
 (`src/lib/time-zones.ts`: the zone list, DST-correct conversion, formatting). Korea time stays the reference.
 
-- **Admin.** A **Time zone** select above the date on `/dashboard/interviews` and at the top of the **Interview times**
-  dialog (Korea time until another is picked; remembered per browser in localStorage `cri-admin-interview-tz`, shared
-  by both screens) sets the zone the date and times are typed in. The lists on those screens (upcoming times, recent
-  interviews, the dialog's times and the "Creates N times" preview) are shown in that zone, with Korea time in grey
-  when the clocks differ (and the Korean day when it is another day). Daylight saving is handled: a time the clocks
-  skip (e.g. 02:30 on the second Sunday of March in New York) is refused with a message naming it, a time that happens
-  twice (fall back) is the first of the two, and a window across the change gets its real length. Overlap checks, the
-  12-hour booking lead and the 6-hour change cutoff work on instants and durations, so the zone does not change them.
+- **Zones offered.** Korea, US Eastern, Central, Mountain and Pacific, Hawaii, UK, Central Europe, UAE, India,
+  Thailand, Vietnam, Indonesia (Jakarta), China, Hong Kong, Taiwan, Singapore, Malaysia, Philippines, Japan,
+  Australia Western and Eastern, New Zealand (`ZONE_OPTIONS`), plus the device's own zone when the list lacks it.
+  Labels give the abbreviation and offset for the times on the screen: `US Eastern (EST, UTC−5)`, or
+  `US Eastern (EST/EDT, UTC−5/−4)` when the clocks change between them (each day heading then names its own).
+- **Interviews page.** A **Time zone** select above the date on `/dashboard/interviews` sets the zone the date and
+  times are typed in and the lists are shown in (upcoming times, recent interviews, the "Creates N times" preview),
+  with Korea time in grey when the clocks differ (and the Korean day when it is another day). It starts in Korea time
+  and is kept only for the browser tab (sessionStorage `cri-admin-interview-tz`), so a later visit starts in Korea
+  time again; another zone is called out in amber above the date. The date starts as tomorrow in the chosen zone and
+  follows the zone until you pick one.
+- **Interview times dialog.** Its own **Time zone** select, in Korea time every time the dialog opens (nothing is
+  remembered, so a zone picked for one applicant never reaches the next one's email). The listed times and **Add
+  times** follow it, and an emailed link lists each time in it as well as in Korea time. While it is not Korea time,
+  amber notes say so above the times and under the Email button.
+- **Windows past midnight.** A "to" earlier than "from" ends the next day, for up to 12 hours on the clock: Korean
+  office hours typed in US Eastern time are 19:00 to 04:00. The preview says "Ends the next day: …". A longer one
+  (e.g. 12:00 to 10:00) is refused as a slip, and the same start and end are refused.
+- **Daylight saving.** A time the clocks skip (e.g. 02:30 on the second Sunday of March in New York) is refused with a
+  message naming it and its day, a time that happens twice (fall back) is the first of the two, and a window across
+  the change gets its real length. Overlap checks, the 12-hour booking lead and the 6-hour change cutoff work on
+  instants and durations, so the zone does not change them.
 - **Emails and other admin views.** Applications, the sheet, the admin notices and the applicant dashboard keep Korea
   time. The invitation and the later "new times" / "times again" emails list each time in Korea time and, when the
   dialog shows another zone, in that zone too; an unknown zone falls back to Korea time only. Copy link sends nothing,
@@ -89,8 +104,9 @@ Interview times are stored as instants (UTC); a time zone only changes how they 
   server renders Korea time and the page switches as soon as it loads), offers the listed zones plus the device's, and
   the choice is remembered in the browser (`cri-interview-tz`). Times are grouped by that zone's days, with the Korea
   time under each when it differs; the booked time is shown the same way. The zone chosen is sent with the booking
-  (`InterviewSlot.bookedTimeZone`, any valid IANA zone) and gives the "your time" lines of the confirmation, reminder
-  and cancellation emails.
+  (`InterviewSlot.bookedTimeZone`, any valid IANA zone). The confirmation, reminder and cancellation emails then add
+  a line named after that zone, not "your time", since a parent may pick a child's zone:
+  `미국 동부 시간: 12월 15일 (화) 오후 8:00–8:30` / `US Eastern time: Tue 15 Dec, 8:00–8:30 PM`.
 
 ## Deploying the new tables
 
