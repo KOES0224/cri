@@ -84,7 +84,7 @@ export default function UserActivityTimeline({ user, activities }: { user: any, 
   };
 
   return (
-    <div className="flex flex-col h-[700px] justify-between">
+    <div className="flex flex-col max-h-[min(44rem,calc(100dvh-8rem))] min-h-[24rem] justify-between">
       
       {/* Timeline Scrollable Area */}
       <div className="flex-1 overflow-y-auto p-6 bg-gray-50/30">

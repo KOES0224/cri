@@ -5,6 +5,7 @@ import { PlusCircle, Edit, Trash2 } from "lucide-react";
 import ProfessorForm from "./ProfessorForm";
 import { deleteProfessor } from "@/app/actions/professors";
 import { useRouter } from "next/navigation";
+import { ui } from "./admin-ui";
 
 type Professor = {
   id: string;
@@ -90,10 +91,10 @@ export default function AdminProfessorList({
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden min-h-[500px]">
-      <div className="px-6 py-5 border-b border-gray-100 flex flex-col sm:flex-row justify-between items-start sm:items-center bg-gray-50/50 gap-4">
-        <h2 className="text-xl font-bold text-gray-900">Manage Faculty</h2>
-        <div className="flex items-center gap-3 w-full sm:w-auto">
+    <div className={`${ui.card} overflow-hidden`}>
+      <div className={ui.cardHeader}>
+        <h2 className={ui.cardTitle}>Manage Faculty</h2>
+        <div className="flex flex-wrap items-center gap-2">
           <input 
             type="file" 
             ref={fileInputRef} 
@@ -110,7 +111,7 @@ export default function AdminProfessorList({
           </button>
           <button
             onClick={() => setIsCreating(true)}
-            className="flex-1 sm:flex-none flex justify-center items-center gap-2 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm"
+            className={ui.btnPrimary}
           >
             <PlusCircle className="w-4 h-4" />
             Add Professor
@@ -119,14 +120,14 @@ export default function AdminProfessorList({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[44rem] text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-100 text-gray-600">
             <tr>
               <th className="px-6 py-4 font-medium">Name</th>
-              <th className="px-6 py-4 font-medium hidden md:table-cell">Role</th>
-              <th className="px-6 py-4 font-medium hidden lg:table-cell">University</th>
-              <th className="px-6 py-4 font-medium">Accepting Mentees</th>
-              <th className="px-6 py-4 font-medium text-right">Actions</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden md:table-cell">Role</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden lg:table-cell">University</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap">Accepting mentees</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -138,7 +139,7 @@ export default function AdminProfessorList({
               </tr>
             ) : (
               initialProfessors.map((prof) => (
-                <tr key={prof.id} className="hover:bg-green-50/30 transition-colors">
+                <tr key={prof.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4 font-medium text-gray-900">
                     <div className="flex items-center gap-3">
                       {prof.imageUrl ? (
@@ -178,10 +179,10 @@ export default function AdminProfessorList({
                        </span>
                      )}
                   </td>
-                  <td className="px-6 py-4 text-right space-x-3">
+                  <td className="px-6 py-4 text-right whitespace-nowrap space-x-2">
                     <button
                       onClick={() => setEditingProfessor(prof)}
-                      className="text-green-600 hover:text-green-900 transition-colors bg-green-50 p-2 rounded-md hover:bg-green-100"
+                      className="text-blue-600 hover:text-blue-900 transition-colors bg-blue-50 p-2 rounded-md hover:bg-blue-100"
                       title="Edit"
                     >
                       <Edit className="w-4 h-4 inline" />

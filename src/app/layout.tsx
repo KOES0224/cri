@@ -13,8 +13,7 @@ import { getDictionary, getLocale, getPublicPath } from "@/i18n";
 import { LocaleProvider } from "@/i18n/client";
 import { WEBINAR, webinarBannerVisible } from "@/lib/webinar";
 import { cookies } from "next/headers";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getViewer } from "@/lib/viewer";
 import { hashed, normalizeEmail } from "@/lib/meta/normalize";
 
 const geistSans = Geist({
@@ -80,8 +79,9 @@ export default async function RootLayout({
   // Signed-in visitors' email and user id go to the Meta pixel as advanced-matching keys, already SHA-256 hashed with
   // the same normalisation the Conversions API uses, so both channels report identical keys and no plain value is
   // rendered into the page. Read here so the pixel initialises immediately instead of waiting for a session fetch.
-  const session = process.env.NEXT_PUBLIC_META_PIXEL_ID ? await getServerSession(authOptions).catch(() => null) : null;
-  const matching = session?.user ? { em: hashed(normalizeEmail(session.user.email)), external_id: hashed(session.user.id?.trim() || undefined) } : undefined;
+  // getViewer() is shared with members-only articles, so a request decodes the session once.
+  const viewer = process.env.NEXT_PUBLIC_META_PIXEL_ID ? await getViewer() : null;
+  const matching = viewer ? { em: hashed(normalizeEmail(viewer.email)), external_id: hashed(viewer.id?.trim() || undefined) } : undefined;
   return (
     <html lang={locale} className={bannerVisible ? "cri-banner" : undefined}>
       <body

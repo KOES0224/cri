@@ -63,10 +63,10 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <div className="grid grid-cols-1 items-start gap-8 xl:grid-cols-[22rem_minmax(0,1fr)]">
         
         {/* Left Column: Details & Original Message */}
-        <div className="lg:col-span-1 space-y-6">
+        <div className="min-w-0 space-y-6">
           <LeadDetailsClient initialLead={lead} />
 
           {lead.notes && (
@@ -89,7 +89,7 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
         </div>
 
         {/* Right Column: Interactive Timeline Client */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0">
           <LeadTimelineClient lead={lead} hideInput={!!lead.user} />
         </div>
 

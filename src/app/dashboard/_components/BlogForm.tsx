@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createPost, updatePost } from "@/app/actions/blog";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import { BLOG_CATEGORIES } from "@/lib/blog-categories";
+import { isMembersOnlyPost } from "@/lib/members-only";
 
 type PostFormProps = {
   initialData?: {
@@ -223,6 +224,9 @@ export default function BlogForm({ initialData, onSuccess, onCancel }: PostFormP
               <option value={formData.category}>{formData.category}</option>
             )}
           </select>
+          {isMembersOnlyPost({ category: formData.category }) && (
+            <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Members only: signed-out readers see only the first paragraph (two when the first is short), then a free sign-up box. Write an opening paragraph that makes people want the rest.</p>
+          )}
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Author Name</label>

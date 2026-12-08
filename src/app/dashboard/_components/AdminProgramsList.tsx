@@ -8,6 +8,7 @@ const ProgramForm = dynamic(() => import("./ProgramForm"), { loading: () => <p r
 import { getAdminProgramForEdit, getAdminProgramProfessors, deleteProgram, updateProgramOrder, toggleProgramPublished } from "@/app/actions/programs";
 import { admissionLabel, programKind } from "@/lib/program-policy";
 import { useRouter } from "next/navigation";
+import { ui } from "./admin-ui";
 
 type Program = {
   id: string;
@@ -97,33 +98,15 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
   const visiblePrograms = filteredPrograms.slice((currentPage - 1) * 25, currentPage * 25);
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden relative">
-      <div className="px-6 py-5 border-b border-gray-100 bg-gray-50/50 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-         <div className="flex-shrink-0">
-           <h3 className="text-lg font-medium tracking-tight text-gray-900 flex items-center">
-             <Briefcase className="h-5 w-5 mr-2 text-blue-600" />
-             Programs ({filteredPrograms.length})
-           </h3>
-           <p className="text-sm text-gray-500 mt-1">Manage and segment available programs.</p>
-         </div>
-         
-         <div className="flex bg-gray-100 p-1 rounded-xl overflow-x-auto w-full md:w-auto md:max-w-md lg:max-w-2xl">
-           {TABS.map((tab) => (
-             <button
-               key={tab}
-               aria-pressed={activeTab === tab}
-               onClick={() => { setActiveTab(tab); setPage(1); }}
-               className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${
-                 activeTab === tab
-                   ? "bg-white text-gray-900 shadow"
-                   : "text-gray-500 hover:text-gray-700"
-               }`}
-             >
-               {tab}
-             </button>
-           ))}
-         </div>
-
+    <div className={`${ui.card} overflow-hidden`}>
+      <div className={ui.cardHeader}>
+        <div className="min-w-0">
+          <h3 className={`${ui.cardTitle} flex items-center`}>
+            <Briefcase className="h-5 w-5 mr-2 text-blue-600" />
+            Programs ({filteredPrograms.length})
+          </h3>
+          <p className={ui.cardLead}>Manage and segment available programs.</p>
+        </div>
         <button
           disabled={editingId !== null}
           onClick={async () => {
@@ -132,25 +115,40 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
             catch { alert("Could not load the program editor. Please retry."); }
             finally { setEditingId(null); }
           }}
-          className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm shrink-0"
+          className={ui.btnPrimary}
         >
           <PlusCircle className="w-4 h-4" />
-          New Program
+          New program
         </button>
+      </div>
+      <div className="border-b border-slate-200 px-5 py-3">
+        <div className={ui.tabs} role="group" aria-label="Program type">
+          {TABS.map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              aria-pressed={activeTab === tab}
+              onClick={() => { setActiveTab(tab); setPage(1); }}
+              className={`${ui.tab} ${activeTab === tab ? ui.tabOn : ui.tabOff}`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="px-5 py-4 border-b border-slate-100"><label htmlFor="program-search" className="sr-only">Search programs</label><input id="program-search" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Search program title or category" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" /></div>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[52rem] text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-100 text-gray-600">
             <tr>
               <th className="px-6 py-4 font-medium">Title</th>
-              <th className="px-6 py-4 font-medium hidden md:table-cell">Category</th>
-              <th className="px-6 py-4 font-medium">Status</th>
-              <th className="px-6 py-4 font-medium">Public Site</th>
-              <th className="px-6 py-4 font-medium w-24">Order</th>
-              <th className="px-6 py-4 font-medium hidden lg:table-cell">Start Date</th>
-              <th className="px-6 py-4 font-medium text-right">Actions</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden md:table-cell">Category</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap">Status</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap">Public site</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap w-24">Order</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden lg:table-cell">Start date</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -163,10 +161,10 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
             ) : (
               visiblePrograms.map((program) => (
                 <tr key={program.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4 font-medium text-gray-900">{program.title}</td>
-                  <td className="px-6 py-4 text-gray-500 hidden md:table-cell">{program.category}</td>
+                  <td className="px-6 py-4 font-medium text-gray-900 min-w-56">{program.title}</td>
+                  <td className="px-6 py-4 text-gray-500 whitespace-nowrap hidden md:table-cell">{program.category}</td>
                   <td className="px-6 py-4">
-                    <span className={`px-2.5 py-1 inline-flex text-xs leading-5 font-semibold rounded-full ${
+                    <span className={`px-2.5 py-1 inline-flex whitespace-nowrap text-xs leading-5 font-semibold rounded-full ${
                       program.status === 'OPEN' ? 'bg-green-100 text-green-800' : 
                       program.status === 'CLOSED' ? 'bg-yellow-100 text-yellow-800' : 
                       'bg-gray-100 text-gray-800'
@@ -189,7 +187,7 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
                         }
                         setTogglingId(null);
                       }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all shadow-xs cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold transition-all shadow-xs cursor-pointer ${
                         program.isPublished !== false
                           ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
                           : "bg-gray-100 text-gray-500 border border-gray-200 hover:bg-gray-200"
@@ -224,10 +222,10 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
                       className="w-16 px-2 py-1 border border-gray-200 rounded text-sm outline-none focus:ring-1 focus:ring-blue-500"
                     />
                   </td>
-                  <td className="px-6 py-4 text-gray-500 hidden lg:table-cell">
+                  <td className="px-6 py-4 text-gray-500 whitespace-nowrap hidden lg:table-cell">
                     {program.startDate ? new Date(program.startDate).toLocaleDateString() : 'TBD'}
                   </td>
-                  <td className="px-6 py-4 text-right space-x-3">
+                  <td className="px-6 py-4 text-right space-x-3 whitespace-nowrap">
                     <button
                       disabled={editingId !== null}
                       onClick={() => editProgram(program.id)}

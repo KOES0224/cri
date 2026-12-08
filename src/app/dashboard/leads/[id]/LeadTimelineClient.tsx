@@ -100,7 +100,7 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
   const STATUS_OPTIONS = ["NEW", "CONTACTED", "MET", "WAITLISTED", "ENROLLED", "REJECTED"];
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden flex flex-col h-[800px]">
+    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden flex flex-col max-h-[min(50rem,calc(100dvh-8rem))] min-h-[28rem]">
       
       {/* Activity Header & Status Bar */}
       <div className="p-6 border-b border-gray-100 bg-gray-50/50">

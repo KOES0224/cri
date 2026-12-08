@@ -4,19 +4,35 @@ import Link from "@/i18n/link";
 import type { Metadata } from "next";
 import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, GraduationCap, User } from "lucide-react";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
+import MembersOnlyGate from "@/components/MembersOnlyGate";
 import { getSuccessStory, getSuccessStoryCards } from "@/lib/public-data";
 import { pageMetadata, summarize } from "@/lib/seo";
 import { JsonLd, articleJsonLd, breadcrumbJsonLd } from "@/lib/structured-data";
 import { getDictionary, getLocale } from "@/i18n";
+import { localizedPath } from "@/i18n/routing";
+import { isMembersOnlyStory } from "@/lib/members-only";
+import { articleView, teaserSource } from "@/lib/lead-in";
+import { getViewer } from "@/lib/viewer";
+import { isVerifiedGoogleCrawler } from "@/lib/googlebot";
+import { GATE_ANCHOR } from "@/lib/auth-input";
 
 type Props = { params: Promise<{ slug: string }> };
+
+// Members-only stories differ per visitor (signed in or not), so this page is rendered for every request. Never add
+// revalidate, generateStaticParams or "use cache" here: one cached copy would then be served to everyone.
+export const dynamic = "force-dynamic";
+
+function wordCount(markdown: string) {
+  return markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, "").split(/\s+/).filter(Boolean).length;
+}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const story = await getSuccessStory((await params).slug);
   if (!story) return {};
   return pageMetadata({
     title: `${story.projectTitle} | Student Success | CRI`,
-    description: summarize(`${story.university}. ${story.description ?? ""}`),
+    // A members-only story's description comes from its lead-in, never from the hidden part.
+    description: summarize(`${story.university}. ${teaserSource(story.description, isMembersOnlyStory(story))}`),
     path: `/success/${story.slug || story.id}`,
     image: story.imageUrl,
     type: "article",
@@ -32,8 +48,15 @@ export default async function SuccessStoryPage({ params }: Props) {
   const locale = await getLocale();
   const t = getDictionary(locale).success;
   const more = (await getSuccessStoryCards()).filter((s) => s.id !== story.id).slice(0, 3);
-
   const path = `/success/${story.slug || story.id}`;
+  const gated = isMembersOnlyStory(story);
+  // Signed-out readers get the "locked" view: the lead-in only. The hidden part is never rendered, put in metadata or
+  // JSON-LD, or passed to a client component for them, and the Korean original on Naver (the full text) is not linked.
+  const view = await articleView(story.description, gated, async () => Boolean(await getViewer()) || (await isVerifiedGoogleCrawler()));
+  const locked = view.mode === "locked";
+  const showOriginal = Boolean(story.externalLink) && !locked;
+  const minutes = Math.max(1, Math.round(wordCount(story.description ?? "") / 230));
+
   return (
     <div className="bg-[#FAFAFA] min-h-screen pt-32 pb-32">
       <JsonLd
@@ -41,11 +64,12 @@ export default async function SuccessStoryPage({ params }: Props) {
           articleJsonLd({
             path,
             headline: story.projectTitle,
-            description: summarize(`${story.university}. ${story.description ?? ""}`),
+            description: summarize(`${story.university}. ${teaserSource(story.description, gated)}`),
             image: story.imageUrl,
             published: story.createdAt,
             modified: story.updatedAt,
-            basedOn: naverSource ? story.externalLink : null,
+            basedOn: naverSource && !locked ? story.externalLink : null,
+            membersOnly: view.mode !== "open",
           }),
           breadcrumbJsonLd(locale, [["CRI", "/"], [t.title, "/success"], [story.projectTitle, path]]),
         ]}
@@ -63,7 +87,7 @@ export default async function SuccessStoryPage({ params }: Props) {
           <span className="inline-flex items-center gap-2"><User className="w-4 h-4 text-gray-400" /> <span className="font-semibold text-gray-800">{story.name}</span></span>
           {story.major && <span className="inline-flex items-center gap-2"><BookOpen className="w-4 h-4 text-gray-400" /> {story.major}</span>}
         </div>
-        {locale === "ko" && naverSource && story.externalLink && (
+        {locale === "ko" && naverSource && story.externalLink && showOriginal && (
           <p className="-mt-4 mb-8 text-sm text-gray-600">
             {t.koreanOriginalNote}{" "}
             <a href={story.externalLink} target="_blank" rel="noopener noreferrer" className="font-bold text-blue-600 hover:underline">{t.koreanOriginal} →</a>
@@ -78,11 +102,25 @@ export default async function SuccessStoryPage({ params }: Props) {
 
         {story.description && (
           <article aria-label="Student story" className="bg-white rounded-3xl border border-gray-100 shadow-sm px-6 py-10 sm:px-10 md:px-16 md:py-14">
-            <MarkdownRenderer content={story.description} className="mx-auto max-w-[44rem]" />
+            {view.mode === "open" && <MarkdownRenderer content={view.body} className="mx-auto max-w-[44rem]" />}
+            {view.mode === "member" && (
+              <>
+                <MarkdownRenderer content={view.lead} className="mx-auto max-w-[44rem]" />
+                <div id={GATE_ANCHOR} className="members-only scroll-mt-32 mt-6">
+                  <MarkdownRenderer content={view.rest} className="mx-auto max-w-[44rem]" />
+                </div>
+              </>
+            )}
+            {view.mode === "locked" && (
+              <>
+                {view.lead && <MarkdownRenderer content={view.lead} className="mx-auto max-w-[44rem]" />}
+                <MembersOnlyGate kind="story" slug={story.slug || story.id} returnTo={`${localizedPath(path, locale)}#${GATE_ANCHOR}`} minutes={minutes} headings={[]} locale={locale} />
+              </>
+            )}
           </article>
         )}
 
-        {story.externalLink && (
+        {showOriginal && story.externalLink && (
           <div className="mt-8 text-sm text-gray-500">
             <a href={story.externalLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 hover:text-gray-900 underline-offset-4 hover:underline">
               {naverSource ? t.koreanOriginal : t.viewResearch} <ExternalLink className="w-4 h-4" />

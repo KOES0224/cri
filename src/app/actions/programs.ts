@@ -4,6 +4,7 @@ import { inventoryFacts, programHref } from "@/lib/program-policy";
 import { notifySearchEngines } from "@/lib/indexnow";
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
+import { cancelReleasedEvents, releaseInterviewsOf } from "@/lib/interviews";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { TAGS } from "@/lib/public-data";
 import type { Prisma } from "@prisma/client";
@@ -180,10 +181,18 @@ export async function toggleProgramPublished(id: string, isPublished: boolean) {
 export async function deleteProgram(id: string) {
   await requireAdmin();
   try {
-    await prisma.program.delete({
-      where: { id },
+    // The program's applications go with it (cascade): their interview times are freed and calendar events deleted,
+    // and the times offered only for this program are removed (no applicant could book them any more).
+    const released = await prisma.$transaction(async (tx) => {
+      const applications = await tx.application.findMany({ where: { programId: id }, select: { id: true } });
+      const events = await releaseInterviewsOf(tx, applications.map((app) => app.id));
+      await tx.interviewSlot.deleteMany({ where: { programId: id, applicationId: null } });
+      await tx.program.delete({ where: { id } });
+      return events;
     });
+    await cancelReleasedEvents(released);
     revalidateProgramPaths();
+    revalidatePath("/dashboard/interviews");
     return { success: true };
   } catch (error) {
     console.error("Failed to delete program:", error);

@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { format } from "date-fns";
 import { ClipboardCheck } from "lucide-react";
+import { STEP_META, stepOf } from "@/lib/application-pipeline";
+import { formatKST } from "@/lib/formatKST";
+import { ui, tone } from "../../_components/admin-ui";
 
 export default function UserApplicationsList({ applications }: { applications: any[] }) {
   if (!applications || applications.length === 0) {
@@ -22,7 +25,7 @@ export default function UserApplicationsList({ applications }: { applications: a
             <tr>
               <th className="px-6 py-3">Program</th>
               <th className="px-6 py-3">Submitted</th>
-              <th className="px-6 py-3">Status</th>
+              <th className="px-6 py-3">Step</th>
               <th className="px-6 py-3">Current Step</th>
             </tr>
           </thead>
@@ -42,13 +45,10 @@ export default function UserApplicationsList({ applications }: { applications: a
                     {format(new Date(app.createdAt), 'MMM d, yyyy')}
                   </td>
                   <td className="px-6 py-4">
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-black uppercase tracking-wider ${
-                      app.status === 'ACCEPTED' ? 'bg-green-100 text-green-800' : 
-                      app.status === 'REJECTED' ? 'bg-red-100 text-red-800' : 
-                      'bg-orange-100 text-orange-800'
-                    }`}>
-                      {app.status}
-                    </span>
+                    {(() => { const step = stepOf(app.status, app.stage); return <>
+                      <span className={`${ui.badge} ${tone[STEP_META[step].tone]}`}>{STEP_META[step].label}</span>
+                      {app.interviewDate && (step === "SCREENED" || step === "INTERVIEWED") && <div className="mt-1 text-[11px] text-gray-500">Interview {formatKST(app.interviewDate, "MMM d, HH:mm")} KST</div>}
+                    </>; })()}
                   </td>
                   <td className="px-6 py-4">
                     {currentStep ? (
@@ -65,7 +65,7 @@ export default function UserApplicationsList({ applications }: { applications: a
       </div>
       <div className="p-4 border-t border-gray-100 bg-gray-50/50 text-center">
          <Link href="/dashboard/applications-admin" className="text-xs font-bold text-orange-600 hover:text-orange-800 transition-colors">
-            Manage steps in Applications →
+            Change steps in Applications →
          </Link>
       </div>
     </div>

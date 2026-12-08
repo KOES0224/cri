@@ -5,6 +5,7 @@ import { PlusCircle, Edit, Trash2 } from "lucide-react";
 import BlogForm from "./BlogForm";
 import { deletePost } from "@/app/actions/blog";
 import { useRouter } from "next/navigation";
+import { ui } from "./admin-ui";
 
 type Post = {
   id: string;
@@ -54,12 +55,12 @@ export default function AdminBlogList({ initialPosts }: { initialPosts: Post[] }
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden min-h-[500px]">
-      <div className="px-6 py-5 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-        <h2 className="text-xl font-bold text-gray-900">Manage Articles</h2>
+    <div className={`${ui.card} overflow-hidden`}>
+      <div className={ui.cardHeader}>
+        <h2 className={ui.cardTitle}>Manage Articles</h2>
         <button
           onClick={() => setIsCreating(true)}
-          className="flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm"
+          className={ui.btnPrimary}
         >
           <PlusCircle className="w-4 h-4" />
           New Article
@@ -67,14 +68,14 @@ export default function AdminBlogList({ initialPosts }: { initialPosts: Post[] }
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[44rem] text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-100 text-gray-600">
             <tr>
               <th className="px-6 py-4 font-medium">Title</th>
-              <th className="px-6 py-4 font-medium hidden md:table-cell">Author</th>
-              <th className="px-6 py-4 font-medium hidden lg:table-cell">Category</th>
-              <th className="px-6 py-4 font-medium hidden lg:table-cell">Date</th>
-              <th className="px-6 py-4 font-medium text-right">Actions</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden md:table-cell">Author</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden lg:table-cell">Category</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden lg:table-cell">Date</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -86,21 +87,21 @@ export default function AdminBlogList({ initialPosts }: { initialPosts: Post[] }
               </tr>
             ) : (
               initialPosts.map((post) => (
-                <tr key={post.id} className="hover:bg-purple-50/30 transition-colors">
+                <tr key={post.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4 font-medium text-gray-900">{post.title}</td>
-                  <td className="px-6 py-4 text-gray-500 hidden md:table-cell">{post.author}</td>
+                  <td className="px-6 py-4 text-gray-500 whitespace-nowrap hidden md:table-cell">{post.author}</td>
                   <td className="px-6 py-4 hidden lg:table-cell">
-                     <span className="px-2.5 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-gray-100 text-gray-800">
+                     <span className="px-2.5 py-1 inline-flex whitespace-nowrap text-xs leading-5 font-semibold rounded-full bg-gray-100 text-gray-800">
                        {post.category}
                      </span>
                   </td>
-                  <td className="px-6 py-4 text-gray-500 hidden lg:table-cell">
+                  <td className="px-6 py-4 text-gray-500 whitespace-nowrap hidden lg:table-cell">
                     {post.publishedAt ? new Date(post.publishedAt).toLocaleDateString() : 'Draft'}
                   </td>
-                  <td className="px-6 py-4 text-right space-x-3">
+                  <td className="px-6 py-4 text-right whitespace-nowrap space-x-2">
                     <button
                       onClick={() => setEditingPost(post)}
-                      className="text-purple-600 hover:text-purple-900 transition-colors bg-purple-50 p-2 rounded-md hover:bg-purple-100"
+                      className="text-blue-600 hover:text-blue-900 transition-colors bg-blue-50 p-2 rounded-md hover:bg-blue-100"
                       title="Edit"
                     >
                       <Edit className="w-4 h-4 inline" />

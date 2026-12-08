@@ -1,10 +1,15 @@
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin";
+import { interviewInfoFor } from "@/lib/interviews";
 
-/** One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. */
+/**
+ * One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. The sheet shows
+ * status + stage as one step (stepOf in src/lib/application-pipeline.ts) and saves steps through setApplicationStep.
+ */
 export type SheetRow = {
   id: string;
   createdAt: string;
+  /** ISO with milliseconds: sent back as the concurrency check of the next save. */
   updatedAt: string;
   status: string;
   stage: string | null;
@@ -16,6 +21,12 @@ export type SheetRow = {
   user: { id: string; name: string | null; email: string; studentCode: string | null };
   program: { id: string; title: string; category: string };
   form: Record<string, unknown>;
+  /**
+   * The interview behind the row: the booked time (it sets interviewDate, which the sheet then shows read-only), and the
+   * scheduling link: "emailed" (with the last send), "made" (copied, or the email failed) or null; `offered`: how many
+   * times the link offers, `offeredOpen`: how many of them the applicant can still book.
+   */
+  interview: { slot: { startsAt: string; endsAt: string } | null; link: "emailed" | "made" | null; linkSentAt: string | null; offered: number; offeredOpen: number };
 };
 
 /**
@@ -37,6 +48,7 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
     }),
     prisma.program.findMany({ where: { isPublished: true }, orderBy: { title: "asc" }, select: { title: true } }),
   ]);
+  const interviews = await interviewInfoFor(applications.map((a) => a.id));
   const rows: SheetRow[] = applications.map((a) => {
     let form: Record<string, unknown> = {};
     try { const parsed = JSON.parse(a.content || "{}"); if (parsed && typeof parsed === "object") form = parsed; } catch {}
@@ -54,6 +66,16 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
       user: a.user,
       program: a.program,
       form,
+      interview: (() => {
+        const info = interviews.get(a.id);
+        return {
+          slot: info?.slot ? { startsAt: info.slot.startsAt.toISOString(), endsAt: info.slot.endsAt.toISOString() } : null,
+          link: info?.invite ? (info.invite.emailed ? "emailed" as const : "made" as const) : null,
+          linkSentAt: info?.invite?.emailed ? info.invite.sentAt.toISOString() : null,
+          offered: info?.invite?.offered ?? 0,
+          offeredOpen: info?.invite?.offeredOpen ?? 0,
+        };
+      })(),
     };
   });
   const titles = new Set(programs.map((p) => p.title));

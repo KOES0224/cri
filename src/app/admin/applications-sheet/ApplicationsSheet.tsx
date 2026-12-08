@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Check, ChevronDown, ChevronUp, Columns3, Download, ExternalLink, Loader2, Rows3, Search, Trash2, X } from "lucide-react";
-import { deleteApplication, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
+import { deleteApplication, passScreeningAndSendInvite, setApplicationStep, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
+import OfferTimesDialog, { type OfferAction, type OfferResult } from "@/app/dashboard/applications-admin/OfferTimesDialog";
+import { PIPELINE_STEPS, STEP_META, isPipelineStep, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
 import { applicationLabels } from "@/lib/application-validation";
 import type { SheetRow } from "@/lib/admin-sheet";
 import { formatKST } from "@/lib/formatKST";
@@ -13,16 +15,22 @@ import { csvDocument } from "@/lib/csv";
  * - One fixed-layout table: every cell clips its own content (no text runs into the next column).
  * - Column widths are dragged on the header edge; row height is a three-way switch (1 line / 3 lines / full).
  * - Clicking a read-only cell opens the whole record in a side panel with the clicked field in view.
- * - Pipeline fields (final course, stage, dates, comments) are edited in place, as before.
+ * - Pipeline fields (final course, step, dates, comments) are edited in place. The step is one select (Applied →
+ *   Passed screening → Interview done → Passed interview → Enrolled / Not accepted) saved through the same workflow as
+ *   the admin list (src/lib/application-pipeline.ts). Applied → Passed screening opens the same "Interview times"
+ *   dialog as "Pass screening & send interview link" on the list (tick the times to offer, then email or copy the
+ *   link; or move without a link); the Interview column shows the link, its open offered times and the booking.
+ * - Dates are Korea-time days. A booked interview sets the interview date itself, so that cell is read-only then.
  * - Export CSV writes the filtered rows with every column, UTF-8 with BOM so Excel and Google Sheets read Korean.
  * Preferences (widths, hidden columns, row height) persist in localStorage.
  */
 
 type RowMode = "compact" | "cozy" | "full";
-type Kind = "text" | "date" | "stage" | "course" | "textarea" | "applicant" | "resume" | "fee" | "actions";
+type Kind = "text" | "date" | "step" | "course" | "textarea" | "applicant" | "resume" | "fee" | "interview" | "actions";
 type Column = { key: string; label: string; width: number; kind: Kind; sticky?: boolean; get: (r: SheetRow) => string };
 
-const STAGES = ["REVIEW", "INTERVIEW", "PAYMENT", "ENROLLED", "REJECTED"];
+const STEP_TEXT: Record<PipelineStep, string> = { APPLIED: "text-slate-700", SCREENED: "text-blue-700", INTERVIEWED: "text-violet-700", OFFERED: "text-amber-700", ENROLLED: "text-emerald-700", NOT_ACCEPTED: "text-rose-600" };
+const rowStep = (r: SheetRow) => stepOf(r.status, r.stage);
 const PREFS_KEY = "cri.admin.sheet.v1";
 const MIN_WIDTH = 72;
 /** Form fields in the order admissions reads them; anything else the form ever stored is appended after. */
@@ -36,6 +44,18 @@ const WIDE_FIELDS = new Set(["initialTopicIdeas", "essay", "shortAnswer", "previ
 
 const str = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const day = (v: string | null | undefined) => (v ? v.slice(0, 10) : "");
+/** The Korean calendar day of a stored date (a booked time is an instant; a typed date is UTC midnight, the same day). */
+const kstDay = (v: string | null | undefined) => (v ? formatKST(v, "yyyy-MM-dd") : "");
+const bookedTime = (r: SheetRow) => (r.interview.slot ? `${formatKST(r.interview.slot.startsAt, "yyyy-MM-dd HH:mm")} KST` : "");
+const NO_OFFERED_TIME = "no offered time open";
+const interviewText = (r: SheetRow) => {
+  const slot = r.interview.slot;
+  if (slot) return `${new Date(slot.startsAt).getTime() > Date.now() ? "Booked" : "Interview"} · ${bookedTime(r)}`;
+  if (rowStep(r) !== "SCREENED") return "";
+  const offered = r.interview.link ? (r.interview.offeredOpen > 0 ? ` · ${r.interview.offeredOpen} of ${r.interview.offered} offered times open` : ` · ${NO_OFFERED_TIME}`) : "";
+  if (r.interview.link === "emailed") return `Link emailed ${r.interview.linkSentAt ? formatKST(r.interview.linkSentAt, "yyyy-MM-dd") : ""} · not booked${offered}`;
+  return r.interview.link === "made" ? `Link made, not emailed${offered}` : "No link sent";
+};
 const fee = (r: SheetRow) => {
   const p = (r.form.payment && typeof r.form.payment === "object" ? r.form.payment : {}) as Record<string, unknown>;
   if (!p.feeStatus && !p.amount) return "";
@@ -53,10 +73,10 @@ function buildColumns(rows: SheetRow[]): Column[] {
     { key: "submittedAt", label: "Submitted", width: 110, kind: "text", get: (r) => formatKST(r.createdAt, "yyyy-MM-dd") },
     { key: "program", label: "Program", width: 240, kind: "text", get: (r) => r.program.title },
     { key: "finalRegisteredCourse", label: "Final course", width: 220, kind: "course", get: (r) => r.finalRegisteredCourse || "" },
-    { key: "stage", label: "Stage", width: 130, kind: "stage", get: (r) => r.stage || "REVIEW" },
-    { key: "status", label: "Decision", width: 110, kind: "text", get: (r) => r.status },
-    { key: "interviewDate", label: "Interview date", width: 140, kind: "date", get: (r) => day(r.interviewDate) },
-    { key: "paymentDeadline", label: "Payment deadline", width: 150, kind: "date", get: (r) => day(r.paymentDeadline) },
+    { key: "step", label: "Step", width: 170, kind: "step", get: (r) => STEP_META[rowStep(r)].label },
+    { key: "interview", label: "Interview", width: 220, kind: "interview", get: interviewText },
+    { key: "interviewDate", label: "Interview date", width: 150, kind: "date", get: (r) => bookedTime(r) || kstDay(r.interviewDate) },
+    { key: "paymentDeadline", label: "Payment deadline", width: 150, kind: "date", get: (r) => kstDay(r.paymentDeadline) },
     { key: "interviewComments", label: "Interview comments", width: 260, kind: "textarea", get: (r) => r.interviewComments || "" },
     { key: "generalComments", label: "General comments", width: 260, kind: "textarea", get: (r) => r.generalComments || "" },
     { key: "fee", label: "Fee", width: 150, kind: "fee", get: fee },
@@ -102,14 +122,14 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
 
   // Filters and sort
   const [search, setSearch] = useState("");
-  const [stageFilter, setStageFilter] = useState("ALL");
+  const [stepFilter, setStepFilter] = useState<"ALL" | PipelineStep>("ALL");
   const [programFilter, setProgramFilter] = useState("ALL");
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
   const programTitles = useMemo(() => Array.from(new Set(initialRows.map((r) => r.program.title))).sort(), [initialRows]);
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = rows.filter((r) => {
-      if (stageFilter !== "ALL" && (r.stage || "REVIEW") !== stageFilter) return false;
+      if (stepFilter !== "ALL" && rowStep(r) !== stepFilter) return false;
       if (programFilter !== "ALL" && r.program.title !== programFilter) return false;
       if (!q) return true;
       const hay = `${r.user.name || ""} ${r.user.email} ${r.program.title} ${str(r.form.studentFirstName)} ${str(r.form.studentLastName)} ${str(r.form.studentEmail)} ${str(r.form.school)} ${r.user.studentCode || ""}`.toLowerCase();
@@ -120,7 +140,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
       if (col) list = [...list].sort((a, b) => col.get(a).localeCompare(col.get(b), undefined, { numeric: true }) * sort.dir);
     }
     return list;
-  }, [rows, search, stageFilter, programFilter, sort, base]);
+  }, [rows, search, stepFilter, programFilter, sort, base]);
 
   // Column resize by dragging the header edge
   const drag = useRef<{ key: string; startX: number; startWidth: number } | null>(null);
@@ -138,18 +158,18 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   // Inline edits of the pipeline fields
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveNote, setSaveNote] = useState<{ text: string; ok: boolean } | null>(null);
-  const save = useCallback(async (row: SheetRow, field: "stage" | "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
+  const [offerRow, setOfferRow] = useState<SheetRow | null>(null);
+  const save = useCallback(async (row: SheetRow, field: "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
     if (saving[row.id]) return;
-    const enrollment = field === "stage" && value === "ENROLLED";
-    if (enrollment && !window.confirm("Mark as ENROLLED? Confirm that admission, tuition arrangements and registration have been verified.")) return;
     const payload = field === "interviewDate" || field === "paymentDeadline" ? { [field]: value ? new Date(value) : null } : { [field]: value };
     const previous = row;
     setSaving((s) => ({ ...s, [row.id]: true }));
     setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, [field]: field.endsWith("Date") || field.endsWith("Deadline") ? (value ? new Date(value).toISOString() : null) : value } : r)));
     try {
-      const result = await updateApplicationProcessingFields(row.id, payload, row.updatedAt, enrollment);
+      const result = await updateApplicationProcessingFields(row.id, payload, row.updatedAt);
       if (!result.success) throw new Error(result.error || "Could not save.");
-      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: String(result.updatedAt ?? r.updatedAt), status: result.status ?? r.status, stage: result.stage ?? r.stage } : r)));
+      // ISO keeps the milliseconds the next save's concurrency check compares.
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt ? new Date(result.updatedAt).toISOString() : r.updatedAt, status: result.status ?? r.status, stage: result.stage ?? r.stage } : r)));
       setSaveNote({ text: "Saved", ok: true });
     } catch (error) {
       setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
@@ -158,6 +178,78 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
       setSaving((s) => { const n = { ...s }; delete n[row.id]; return n; });
     }
   }, [saving]);
+
+  /**
+   * The step select: one status/stage pair through the shared workflow. Enrolled asks for the registration check; a
+   * move that frees a booked interview names it first; Applied → Passed screening opens the "Interview times" dialog.
+   */
+  const saveStep = useCallback(async (row: SheetRow, value: string) => {
+    if (saving[row.id] || !isPipelineStep(value) || value === rowStep(row)) return;
+    const from = rowStep(row);
+    const name = row.user.name || row.user.email;
+    // The dialog moves the row (with a link offering the ticked times, or without one); until then it stays at Applied.
+    if (from === "APPLIED" && value === "SCREENED") { setOfferRow(row); return; }
+    const enrollment = value === "ENROLLED";
+    if (enrollment && !window.confirm("Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.")) return;
+    const slot = row.interview.slot;
+    const upcoming = Boolean(slot && new Date(slot.startsAt).getTime() > Date.now());
+    if (upcoming && value !== "SCREENED" && !window.confirm(`${name} has an interview booked for ${bookedTime(row)}. Moving to ${STEP_META[value].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
+    const previous = row;
+    setSaving((s) => ({ ...s, [row.id]: true }));
+    setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, ...stepFields(value) } : r)));
+    try {
+      const result = await setApplicationStep(row.id, value, row.updatedAt, enrollment);
+      if (!result.success) throw new Error(result.error || "Could not save.");
+      // What the interview rules did on the server (src/lib/interview-rules.ts): links stop when leaving Passed
+      // screening, a booked time that has not started is freed, an ended one is detached when coming back.
+      const freed = (upcoming && value !== "SCREENED") || (value === "SCREENED" && Boolean(slot) && new Date(slot!.endsAt).getTime() <= Date.now());
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, ...(freed ? { interviewDate: null } : {}), interview: from === "SCREENED" ? { slot: freed ? null : r.interview.slot, link: null, linkSentAt: null, offered: 0, offeredOpen: 0 } : { ...r.interview, slot: freed ? null : r.interview.slot } } : r)));
+      setSaveNote({ text: "Saved", ok: true });
+    } catch (error) {
+      setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
+      setSaveNote({ text: error instanceof Error ? error.message : "Could not save.", ok: false });
+    } finally {
+      setSaving((s) => { const n = { ...s }; delete n[row.id]; return n; });
+    }
+  }, [saving]);
+
+  // Applied → Passed screening: the "Interview times" dialog (shared with Applications) for `offerRow`.
+  const markSaving = (id: string, on: boolean) => setSaving((s) => { const n = { ...s }; if (on) n[id] = true; else delete n[id]; return n; });
+  const submitOffer = async (action: OfferAction, slotIds: string[]): Promise<OfferResult> => {
+    const row = offerRow;
+    if (!row) return { ok: false, error: "Close this window and try again." };
+    const name = row.user.name || row.user.email;
+    markSaving(row.id, true);
+    try {
+      const result = await passScreeningAndSendInvite(row.id, row.updatedAt, slotIds, { email: action === "email" });
+      if (!result.success) return { ok: false, error: result.error };
+      const madeLink = Boolean(result.url);
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, interview: { ...r.interview, link: result.emailed ? "emailed" : madeLink ? "made" : r.interview.link, linkSentAt: result.emailed ? new Date().toISOString() : r.interview.linkSentAt, offered: madeLink ? result.offered : r.interview.offered, offeredOpen: madeLink ? result.offered : r.interview.offeredOpen } } : r)));
+      // Moved, but the email (or the link) did not go through: the dialog stays open so the link can still be copied.
+      if (result.warning) {
+        setSaveNote({ text: `${name}: ${result.warning}`, ok: false });
+        return { ok: false, error: result.warning };
+      }
+      setSaveNote({ text: action === "email" ? `Saved; link emailed to ${result.recipients.join(", ")} (${result.offered} time${result.offered === 1 ? "" : "s"})` : `Saved; the link offers ${result.offered} time${result.offered === 1 ? "" : "s"} (nothing emailed)`, ok: true });
+      return { ok: true, url: action === "copy" ? result.url : null, offered: result.offered };
+    } finally {
+      markSaving(row.id, false);
+    }
+  };
+  const moveWithoutLink = async (): Promise<OfferResult> => {
+    const row = offerRow;
+    if (!row) return { ok: false, error: "Close this window and try again." };
+    markSaving(row.id, true);
+    try {
+      const result = await setApplicationStep(row.id, "SCREENED", row.updatedAt);
+      if (!result.success) return { ok: false, error: result.error || "Could not save." };
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage } : r)));
+      setSaveNote({ text: "Saved; no link sent (send one later from the Interview column on Applications)", ok: true });
+      return { ok: true };
+    } finally {
+      markSaving(row.id, false);
+    }
+  };
 
   const remove = async (row: SheetRow) => {
     if (!window.confirm(`Delete the application of ${row.user.name || row.user.email}? This cannot be undone.`)) return;
@@ -195,7 +287,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   const inputClass = "w-full rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[13px] text-slate-800 hover:border-slate-200 focus:border-blue-500 focus:bg-white focus:outline-none";
 
   return (
-    <div className="flex h-screen flex-col bg-slate-100 text-slate-900">
+    <div data-admin-fullscreen className="flex h-screen flex-col bg-slate-100 text-slate-900 [overflow-wrap:break-word]">
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="mr-2">
           <div className="text-sm font-black tracking-tight">CRI Admin · Applications</div>
@@ -205,9 +297,9 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, email, school…" className="w-64 rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-sm focus:border-blue-500 focus:outline-none" />
         </label>
-        <select value={stageFilter} onChange={(e) => setStageFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
-          <option value="ALL">All stages</option>
-          {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+        <select value={stepFilter} onChange={(e) => setStepFilter(isPipelineStep(e.target.value) ? e.target.value : "ALL")} aria-label="Filter by step" className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
+          <option value="ALL">All steps</option>
+          {PIPELINE_STEPS.map((s) => <option key={s} value={s}>{STEP_META[s].label}</option>)}
         </select>
         <select value={programFilter} onChange={(e) => setProgramFilter(e.target.value)} className="max-w-[240px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm">
           <option value="ALL">All programs</option>
@@ -279,9 +371,14 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
                     const cellClass = `border-b border-r border-slate-200 p-0 align-top ${c.sticky ? "sticky z-10 bg-white group-hover:bg-blue-50" : "group-hover:bg-blue-50/20"}`;
                     if (c.kind === "actions") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => void remove(r)} title="Delete application" className="flex h-full w-full items-start justify-center px-2 py-2 text-slate-300 hover:text-red-600"><Trash2 className="h-4 w-4" /></button></td>;
                     if (c.kind === "applicant") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => setDetail({ id: r.id, key: "applicant" })} className="block w-full overflow-hidden px-2 py-1.5 text-left hover:bg-blue-50"><div className="truncate font-semibold text-slate-900">{r.user.name || "—"}</div><div className="truncate text-[11px] text-slate-500">{r.user.email}</div></button></td>;
-                    if (c.kind === "stage") return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={r.stage || "REVIEW"} onChange={(e) => void save(r, "stage", e.target.value)} className={`${inputClass} font-bold ${r.stage === "ENROLLED" ? "text-emerald-700" : r.stage === "REJECTED" ? "text-red-600" : r.stage === "PAYMENT" ? "text-amber-700" : "text-blue-700"}`}>{STAGES.map((s) => <option key={s} value={s}>{s}</option>)}</select></td>;
+                    if (c.kind === "step") { const step = rowStep(r); return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={step} onChange={(e) => void saveStep(r, e.target.value)} aria-label={`Step for ${r.user.name || r.user.email}`} className={`${inputClass} font-bold ${STEP_TEXT[step]}`}>{PIPELINE_STEPS.map((s) => <option key={s} value={s}>{STEP_META[s].label}</option>)}</select></td>; }
                     if (c.kind === "course") return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={r.finalRegisteredCourse || ""} onChange={(e) => void save(r, "finalRegisteredCourse", e.target.value)} className={inputClass}><option value="">—</option>{programs.map((p) => <option key={p} value={p}>{p}</option>)}</select></td>;
-                    if (c.kind === "date") { const field = c.key as "interviewDate" | "paymentDeadline"; return <td key={c.key} className={cellClass}><input disabled={!!saving[r.id]} type="date" value={day(r[field])} onChange={(e) => void save(r, field, e.target.value)} className={`${inputClass} font-mono`} /></td>; }
+                    if (c.kind === "date") {
+                      const field = c.key as "interviewDate" | "paymentDeadline";
+                      if (field === "interviewDate" && r.interview.slot) return <td key={c.key} className={cellClass}><span className="block px-2 py-1.5 font-mono text-[13px] text-slate-700" title="Set by the booking. Change or cancel it on Applications or Interviews.">{bookedTime(r)}</span></td>;
+                      return <td key={c.key} className={cellClass}><input disabled={!!saving[r.id]} type="date" value={kstDay(r[field])} onChange={(e) => void save(r, field, e.target.value)} className={`${inputClass} font-mono`} /></td>;
+                    }
+                    if (c.kind === "interview") { const text = interviewText(r); return <td key={c.key} className={cellClass}><span className={`block px-2 py-1.5 text-[13px] ${text.endsWith(NO_OFFERED_TIME) ? "text-rose-700" : text.startsWith("No link") || text.startsWith("Link made") ? "text-amber-700" : "text-slate-700"}`}>{text || <span className="text-slate-300">—</span>}</span></td>; }
                     if (c.kind === "textarea") { const field = c.key as "interviewComments" | "generalComments"; return <td key={c.key} className={cellClass}><textarea key={`${r.id}-${field}-${rowMode}`} disabled={!!saving[r.id]} rows={textareaRows} defaultValue={r[field] || ""} onBlur={(e) => { if (e.target.value !== (r[field] || "")) void save(r, field, e.target.value); }} placeholder="…" className={`${inputClass} resize-none leading-snug`} /></td>; }
                     if (c.kind === "resume") { const site = typeof r.form.resumeUrl === "string" ? r.form.resumeUrl : ""; const drive = typeof r.form.resumeDriveUrl === "string" ? r.form.resumeDriveUrl : ""; return <td key={c.key} className={cellClass}><div className="flex flex-wrap gap-2 px-2 py-1.5 text-xs font-semibold">{site && <a href={site} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-700 hover:underline">PDF <ExternalLink className="h-3 w-3" /></a>}{drive && <a href={drive} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-emerald-700 hover:underline">Drive <ExternalLink className="h-3 w-3" /></a>}{!site && !drive && <span className="text-slate-300">—</span>}</div></td>; }
                     const value = c.get(r);
@@ -325,6 +422,17 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
           </aside>
         )}
       </div>
+      {offerRow && (
+        <OfferTimesDialog
+          key={offerRow.id}
+          applicationId={offerRow.id}
+          studentName={offerRow.user.name || offerRow.user.email}
+          movesStep
+          onSubmit={submitOffer}
+          onSkip={moveWithoutLink}
+          onClose={() => setOfferRow(null)}
+        />
+      )}
       {saving && Object.keys(saving).length > 0 && <div className="pointer-events-none fixed bottom-4 right-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving…</div>}
     </div>
   );

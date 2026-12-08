@@ -30,6 +30,8 @@ export function gtmEnabled(): boolean {
 export const FUNNEL_PARAMS = [
   "program_id", "program_title", "accepting", "step", "value", "currency", "order_id", "transaction_id",
   "topic", "applicant_type", "country", "role", "method",
+  // Members-only article behind a sign-up box ("blog:<slug>" / "success:<slug>"); also on sign_up that started there.
+  "content",
 ] as const;
 export type FunnelParam = (typeof FUNNEL_PARAMS)[number];
 

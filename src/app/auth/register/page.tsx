@@ -4,7 +4,7 @@ import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "@/i18n/link";
 import { ArrowLeft, Eye, EyeOff } from "lucide-react";
-import { safeCallbackUrl } from "@/lib/auth-input";
+import { authHref, gateContent, isGateCallback, safeCallbackUrl } from "@/lib/auth-input";
 import { applicantRoleFromParam } from "@/lib/applicant";
 import { PASSWORD_MIN_LENGTH } from "@/lib/password-policy";
 import { signIn } from "next-auth/react";
@@ -12,6 +12,8 @@ import { trackEvent } from "@/lib/analytics";
 import { useT } from "@/i18n/client";
 import { metaTrack } from "@/lib/meta/pixel";
 import type { Dictionary } from "@/i18n/config";
+import MarketingConsentFields, { NO_MARKETING, TermsNote, type MarketingChoices } from "../MarketingConsentFields";
+import GoogleButton from "../GoogleButton";
 
 /** Maps the stable codes returned by /api/auth/register to the visitor's language; unknown codes fall back to the raw text. */
 function registerErrorMessage(code: string, t: Dictionary): string {
@@ -54,14 +56,19 @@ function ErrorAlert() {
 function RegisterForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { t } = useT();
+  const { t, locale } = useT();
   const callbackUrl = safeCallbackUrl(searchParams.get("callbackUrl"));
   const [error, setError] = useState<string | null>(null);
+  // Optional advertising consents: unticked until the person ticks them; the account never depends on them.
+  const [marketing, setMarketing] = useState<MarketingChoices>(NO_MARKETING);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   // Preselected by the application start page (?role=PARENT) so parents are not registered as students by default.
   const [role, setRole] = useState<"STUDENT" | "PARENT">(() => applicantRoleFromParam(searchParams.get("role")));
   const applying = callbackUrl.startsWith("/apply");
+  // Came from the sign-up box of a members-only article (its links return to #continue): reading copy, and the sign-up
+  // is credited to that article. A sign-in started anywhere else is an ordinary one.
+  const reading = !applying && isGateCallback(callbackUrl);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -77,7 +84,7 @@ function RegisterForm() {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, role }),
+        body: JSON.stringify({ name, email, password, role, marketingUse: marketing.marketingUse, marketingEmail: marketing.marketingEmail, locale }),
       });
 
       if (!res.ok) {
@@ -87,7 +94,7 @@ function RegisterForm() {
         return;
       }
 
-      trackEvent("sign_up", { role, method: "credentials" });
+      trackEvent("sign_up", { role, method: "credentials", content: gateContent(callbackUrl) });
       const created = await res.json().catch(() => ({}));
       if (created.eventId) metaTrack("CompleteRegistration", created.tracking || { content_name: role.toLowerCase() }, created.eventId);
       // Auto login after successful registration
@@ -126,10 +133,10 @@ function RegisterForm() {
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <h1 className="mt-6 text-center text-3xl font-extrabold text-gray-900 tracking-tight">
-          {applying ? t.auth.register.titleApplying : t.auth.register.title}
+          {applying ? t.auth.register.titleApplying : reading ? t.member.auth.registerTitle : t.auth.register.title}
         </h1>
         <p className="mt-2 text-center text-sm text-gray-600">
-          {applying ? t.auth.register.subtitleApplying : t.auth.register.subtitle}
+          {applying ? t.auth.register.subtitleApplying : reading ? t.member.auth.registerSubtitle : t.auth.register.subtitle}
         </p>
       </div>
 
@@ -140,7 +147,7 @@ function RegisterForm() {
             <ErrorAlert />
           </Suspense>
 
-          {!applying && <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>}
+          {!applying && !reading && <p className="text-sm text-gray-600 mb-6">{t.auth.newApplicant.a}<Link href="/admissions" className="text-blue-700 underline">{t.auth.newApplicant.link}</Link>{t.auth.newApplicant.b}</p>}
           <form aria-busy={loading} className="space-y-6" onSubmit={onSubmit}>
             <div>
               <label className="block text-sm font-medium text-gray-700">{t.auth.register.roleLabel}</label>
@@ -217,6 +224,7 @@ function RegisterForm() {
             </div>
 
             <p id="password-help" className="text-sm text-gray-600">{t.auth.register.passwordHelp(PASSWORD_MIN_LENGTH)}<Link href="/privacy" className="text-blue-700 underline">{t.auth.register.privacyLink}</Link></p>
+            <MarketingConsentFields role={role} value={marketing} onChange={setMarketing} idPrefix="register-marketing" />
             {error && (
               <div role="alert" className="text-sm font-medium text-red-600">
                 {error}
@@ -231,29 +239,18 @@ function RegisterForm() {
               >
                 {loading ? t.auth.register.submitting : applying ? t.auth.register.submitApplying : t.auth.register.submit}
               </button>
+              <TermsNote className="mt-3" />
             </div>
           </form>
 
           <div className="mt-6 flex flex-col space-y-3">
-             <button
-                type="button"
-                onClick={() => handleOAuthSignIn('google')}
-                className="w-full flex justify-center items-center py-2.5 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500 transition-colors"
-              >
-                <svg className="h-5 w-5 mr-2" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                  <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                  <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                  <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                </svg>
-                {t.auth.register.google}
-              </button>
+            <GoogleButton label={t.auth.register.google} onClick={() => handleOAuthSignIn('google')} />
           </div>
 
           <div className="mt-6 text-center text-sm text-gray-600">
              {t.auth.register.haveAccount}{" "}
              <Link
-               href={callbackUrl !== "/dashboard" ? `/auth/login?callbackUrl=${encodeURIComponent(callbackUrl)}` : "/auth/login"}
+               href={authHref("/auth/login", callbackUrl)}
                className="font-medium text-black hover:underline"
              >
                {t.auth.register.logIn}
