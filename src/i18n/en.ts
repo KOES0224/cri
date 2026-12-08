@@ -935,9 +935,13 @@ export const en = {
     bookedTitle: "Your interview is booked",
     intro: (name: string, program: string) => `Congratulations${name ? `, ${name}` : ""}: your application to ${program} has passed our first review. Please choose a time for a short online interview.`,
     bookedIntro: (program: string) => `Your admissions interview for ${program}.`,
-    timesInKorea: "All times are Korea time (KST).",
-    yourTime: (zone: string) => `Your time (${zone})`,
-    localNote: (zone: string) => `Your own time (${zone}) is shown under each time.`,
+    /** The time zone picker above the times (it starts with the device's zone; Korea time on the server). */
+    zoneLabel: "Times shown in",
+    zoneHint: "We start with your device's time zone; you can pick another. When it is not Korea time, the Korea time is shown under each time.",
+    thisDevice: "this device",
+    koreaTime: "Korea time",
+    /** Under a time shown in another zone: "3:00 PM Korea time" (with the day when it differs). */
+    koreaTimeAt: (time: string) => `${time} Korea time`,
     /** None of the times admissions offered with this link can be booked any more (and nothing is booked). */
     noTimesTitle: "New interview times are on their way",
     noTimesBody: "The interview times we offered you can no longer be booked. Admissions will email you new times to choose from soon, so there is nothing you need to do right now.",

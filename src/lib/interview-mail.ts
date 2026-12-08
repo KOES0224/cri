@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ADMISSIONS_EMAIL, SITE_ORIGIN, sendEmail } from "@/lib/notify";
 import { COMPANY } from "@/lib/company";
 import { formatInZone, formatSlotEn, formatSlotKo, formatSlotPlainEn, formatSlotShortKo } from "@/lib/interview-slots";
+import { formatSlotIn, isKoreaTimeZone, isSupportedTimeZone, zoneName, zoneTag } from "@/lib/time-zones";
 
 /**
  * Interview emails (rules in src/lib/interviews.ts). Plain text, Korean first and then English, to everyone the
@@ -48,48 +49,67 @@ export function offeredSetHash(slotIds: string[]): string {
   return createHash("sha256").update(Array.from(new Set(slotIds)).sort().join(",")).digest("hex").slice(0, 16);
 }
 
+/** The zone an invitation lists next to Korea time: a valid zone other than Korea's, else none (Korea time only). */
+export function inviteMailZone(zone: unknown): string | null {
+  return isSupportedTimeZone(zone) && !isKoreaTimeZone(zone) ? zone : null;
+}
+
 /**
  * The scheduling link with the times admissions offered, in Korea time. The first email with a link is the invitation
  * after the first review ("Pass screening & send interview link"). `followUp`: an email with this link already went
  * out, so this one only gives the times again, without a second congratulation: as new times that replace the earlier
  * ones (`newTimes`, the set changed: "Change offered times"), or the same times again ("Resend link").
+ * `timeZone`: the zone admissions chose in the dialog; when it is not Korea's, each time is also given in it
+ * ("… (한국 시간) · 12월 15일 (화) 오후 8:00–8:30 (미국 동부)"). Anything else lists Korea time only.
  */
-export async function sendInterviewInviteMail(input: { app: InterviewMailApp; url: string; token: string; slots: Array<{ id: string; startsAt: Date; endsAt: Date }>; followUp?: { newTimes: boolean } | null }) {
+export async function sendInterviewInviteMail(input: { app: InterviewMailApp; url: string; token: string; slots: Array<{ id: string; startsAt: Date; endsAt: Date }>; followUp?: { newTimes: boolean } | null; timeZone?: string | null }) {
   const { app, url, followUp } = input;
+  const zone = inviteMailZone(input.timeZone);
   const slots = [...input.slots].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
   const shown = slots.slice(0, INVITE_MAIL_MAX_TIMES), rest = slots.length - shown.length;
   const whoseKo = app.studentName ? `${app.studentName} 학생의 ` : "";
+  // "(한국 시간 기준)", or with a second zone "(한국 시간 기준이며, 미국 동부 시간도 함께 적었습니다)".
+  const basisKo = zone ? `(한국 시간 기준이며, ${zoneName(zone, "ko")}도 함께 적었습니다)` : `(한국 시간 기준)`;
+  const basisEn = zone ? `(Korea time, with ${zoneName(zone, "en")} alongside)` : `(Korea time)`;
   const openingKo = !followUp
     ? [
         app.studentName ? `${app.studentName} 학생이 지원한 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.` : `지원하신 ${app.programTitle}의 1차 서류 심사에 합격하셨습니다. 축하드립니다.`,
         ``,
-        `다음 단계는 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`,
+        `다음 단계는 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 ${basisKo}.`,
       ]
     : followUp.newTimes
-      ? [`${whoseKo}${app.programTitle} 인터뷰 시간을 새로 안내해 드립니다. 이전에 안내해 드린 시간 대신 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`]
-      : [`${whoseKo}${app.programTitle} 인터뷰 시간을 다시 안내해 드립니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).`];
+      ? [`${whoseKo}${app.programTitle} 인터뷰 시간을 새로 안내해 드립니다. 이전에 안내해 드린 시간 대신 아래 시간 가운데 편하신 시간을 골라 주세요 ${basisKo}.`]
+      : [`${whoseKo}${app.programTitle} 인터뷰 시간을 다시 안내해 드립니다. 아래 시간 가운데 편하신 시간을 골라 주세요 ${basisKo}.`];
   const openingEn = !followUp
     ? [
         `${possessiveEn(app, true)} application to ${app.programTitle} has passed our first review. Congratulations.`,
         ``,
-        `The next step is a short online interview. These are the times you can choose from (Korea time):`,
+        `The next step is a short online interview. These are the times you can choose from ${basisEn}:`,
       ]
     : followUp.newTimes
-      ? [`Here are new times for ${possessiveEn(app, false)} interview for ${app.programTitle}. They replace the times we sent before; please choose one of these (Korea time):`]
-      : [`Here again are the times you can choose from for ${possessiveEn(app, false)} interview for ${app.programTitle} (Korea time):`];
+      ? [`Here are new times for ${possessiveEn(app, false)} interview for ${app.programTitle}. They replace the times we sent before; please choose one of these ${basisEn}:`]
+      : [`Here again are the times you can choose from for ${possessiveEn(app, false)} interview for ${app.programTitle} ${basisEn}:`];
+  const timeKo = (slot: { startsAt: Date; endsAt: Date }) => zone
+    ? `- ${formatSlotKo(slot.startsAt, slot.endsAt)} (한국 시간) · ${formatSlotIn(slot.startsAt, slot.endsAt, zone, "ko")} (${zoneTag(zone, "ko")})`
+    : `- ${formatSlotKo(slot.startsAt, slot.endsAt)}`;
+  const timeEn = (slot: { startsAt: Date; endsAt: Date }) => zone
+    ? `- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)} (Korea time) · ${formatSlotIn(slot.startsAt, slot.endsAt, zone, "en")} (${zoneTag(zone, "en")})`
+    : `- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)}`;
   const text = lines(
     [
       `안녕하세요, CRI 입학팀입니다.`,
       ``,
       ...openingKo,
       ``,
-      ...shown.map((slot) => `- ${formatSlotKo(slot.startsAt, slot.endsAt)}`),
+      ...shown.map(timeKo),
       rest > 0 ? `- 외 ${rest}개 (링크에서 모두 보실 수 있습니다)` : null,
       ``,
       `예약은 이 링크에서 하실 수 있습니다:`,
       url,
       ``,
-      `- 시간은 한국 시간 기준이며, 페이지에서는 접속하신 기기의 현지 시간도 함께 보여 드립니다.`,
+      zone
+        ? `- 각 시간은 한국 시간, ${zoneName(zone, "ko")} 순서로 적었습니다. 예약 페이지에서는 원하시는 시간대로 바꿔 보실 수 있습니다.`
+        : `- 위 시간은 한국 시간 기준입니다. 예약 페이지에서는 원하시는 시간대로 바꿔 보실 수 있습니다 (처음에는 접속하신 기기의 시간대로 보여 드립니다).`,
       `- 페이지에는 지금 예약하실 수 있는 시간만 보입니다.`,
       `- 예약하신 시간은 인터뷰 6시간 전까지 같은 링크에서 바꾸실 수 있습니다.`,
       `- 맞는 시간이 없으시면 이 메일로 회신해 주세요.`,
@@ -102,13 +122,15 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
       ``,
       ...openingEn,
       ``,
-      ...shown.map((slot) => `- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)}`),
+      ...shown.map(timeEn),
       rest > 0 ? `- and ${rest} more (all on the page)` : null,
       ``,
       `Please book one here:`,
       url,
       ``,
-      `- Times are listed in Korea time; the page also shows them in your device's time zone.`,
+      zone
+        ? `- Each time is given in Korea time, then in ${zoneName(zone, "en")}; on the page you can show the times in any time zone.`
+        : `- Times are listed in Korea time; on the page you can show them in any time zone (it starts with your device's).`,
       `- The page shows only the times that are still free.`,
       `- You can change the booked time on the same page until 6 hours before the interview.`,
       `- If none of the times work for you, just reply to this email.`,
@@ -121,10 +143,11 @@ export async function sendInterviewInviteMail(input: { app: InterviewMailApp; ur
     subject: !followUp ? `[CRI] 서류 심사 결과 및 인터뷰 일정 선택 안내 / Interview invitation` : followUp.newTimes ? `[CRI] 인터뷰 시간 새로 안내 / New interview times` : `[CRI] 인터뷰 시간 다시 안내 / Interview times`,
     text,
     replyTo: ADMISSIONS_EMAIL,
-    // One per link, kind of email and set of times per minute: a double click sends once; new times, or a deliberate
-    // "Resend link" a minute later, go out again. (The kind is in the key because a key reused with other content is
-    // refused rather than deduplicated.)
-    idempotencyKey: key("invite", input.token, !followUp ? "first" : followUp.newTimes ? "new" : "again", offeredSetHash(slots.map((slot) => slot.id)), Math.floor(Date.now() / 60_000)),
+    // One per link, kind of email, set of times and second zone per minute: a double click sends once; new times,
+    // another zone, or a deliberate "Resend link" a minute later, go out again. (The kind and zone are in the key
+    // because a key reused with other content is refused rather than deduplicated; Korea time alone adds nothing, so
+    // its key is what it was before zones.)
+    idempotencyKey: key("invite", input.token, !followUp ? "first" : followUp.newTimes ? "new" : "again", offeredSetHash(slots.map((slot) => slot.id)), ...(zone ? [`zone:${zone}`] : []), Math.floor(Date.now() / 60_000)),
   });
 }
 

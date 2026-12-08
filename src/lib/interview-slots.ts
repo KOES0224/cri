@@ -1,7 +1,10 @@
+import { KOREA_TIME_ZONE, isSupportedTimeZone, resolveZonedTime } from "@/lib/time-zones";
+
 /**
- * Interview times: building slots from an admin's "date, from, to, length, gap" and formatting them in Korea time.
- * Pure (no database, no server imports) so the admin form, the applicant page and the emails share it.
- * Korea time is UTC+9 all year (Asia/Seoul has no daylight saving), so conversion is a fixed offset.
+ * Interview times: building slots from an admin's "date, from, to, length, gap" (typed in Korea time or another zone,
+ * src/lib/time-zones.ts) and formatting them in Korea time. Pure (no database, no server imports) so the admin form,
+ * the applicant page and the emails share it. Korea time is UTC+9 all year (Asia/Seoul has no daylight saving), so
+ * the KST helpers below use a fixed offset; other zones go through Intl.
  */
 
 export const KST_OFFSET_MS = 9 * 3600_000;
@@ -67,8 +70,10 @@ export function reminderDue(slot: { startsAt: Date; bookedAt: Date | null; remin
   const lead = slot.startsAt.getTime() - now.getTime();
   return lead > REMINDER_MIN_LEAD_MS && lead <= REMINDER_WINDOW_MS && slot.startsAt.getTime() - slot.bookedAt.getTime() > REMINDER_WINDOW_MS;
 }
-export type SlotPlan = { date: string; from: string; to: string; length: number; gap: number };
-export type SlotPlanError = "date" | "time" | "order" | "length" | "gap" | "none" | "tooMany" | "past";
+/** `timeZone`: the IANA zone the date and times are typed in (Korea time when left out). */
+export type SlotPlan = { date: string; from: string; to: string; length: number; gap: number; timeZone?: string | null };
+/** `nonexistent`: the start or end is a time the clocks skip that night (daylight saving); `zone`: not a time zone. */
+export type SlotPlanError = "date" | "time" | "order" | "length" | "gap" | "none" | "tooMany" | "past" | "nonexistent" | "zone";
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -103,16 +108,21 @@ export function kstTime(at: Date): string {
 }
 
 /**
- * Slots from `from` to `to` on one Korean day: each `length` minutes long, `gap` minutes apart; the last one ends at or
- * before `to`. Errors name what is wrong so the form can say it.
+ * Slots from `from` to `to` on one day of the plan's zone (Korea time by default): each `length` minutes long, `gap`
+ * minutes apart; the last one ends at or before `to`. Start and end are turned into instants in that zone, and the
+ * slots follow each other in real time, so a window across a daylight-saving change still gets its true length.
+ * Errors name what is wrong so the form can say it.
  */
 export function buildSlots(plan: SlotPlan, now = new Date()): { slots: SlotTime[] } | { error: SlotPlanError } {
   if (!DATE_RE.test(plan.date)) return { error: "date" };
   if (!TIME_RE.test(plan.from) || !TIME_RE.test(plan.to)) return { error: "time" };
   if (!(SLOT_LENGTHS as readonly number[]).includes(plan.length)) return { error: "length" };
   if (!(SLOT_GAPS as readonly number[]).includes(plan.gap)) return { error: "gap" };
-  const start = kstToUtc(plan.date, plan.from), end = kstToUtc(plan.date, plan.to);
-  if (!start || !end) return { error: "date" };
+  const zone = plan.timeZone || KOREA_TIME_ZONE;
+  if (!isSupportedTimeZone(zone)) return { error: "zone" };
+  const from = resolveZonedTime(plan.date, plan.from, zone), to = resolveZonedTime(plan.date, plan.to, zone);
+  if (!from.ok || !to.ok) return { error: (!from.ok && from.error === "nonexistent") || (!to.ok && to.error === "nonexistent") ? "nonexistent" : "date" };
+  const start = from.at, end = to.at;
   if (end.getTime() <= start.getTime()) return { error: "order" };
   if (start.getTime() <= now.getTime()) return { error: "past" };
   const slots: SlotTime[] = [];
@@ -184,10 +194,9 @@ export function formatSlotShortKo(start: Date): string {
   return `${formatKstDayKo(start)} ${c.half} ${c.clock}`;
 }
 
-/** True for an IANA time zone this runtime knows (the applicant's browser sends one). */
+/** True for an IANA time zone this runtime knows (the applicant's page sends one): isSupportedTimeZone. */
 export function validTimeZone(zone: unknown): zone is string {
-  if (typeof zone !== "string" || !zone || zone.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(zone)) return false;
-  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); return true; } catch { return false; }
+  return isSupportedTimeZone(zone);
 }
 
 /**

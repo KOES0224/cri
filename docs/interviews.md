@@ -23,12 +23,12 @@ account has no application for that program.
 
 ## Interview flow
 
-1. Add interview times to the pool at `/dashboard/interviews` (Korea time; overlapping times are refused). Adding a
-   time offers it to nobody yet.
+1. Add interview times to the pool at `/dashboard/interviews` (in Korea time, or in another time zone chosen above
+   the date: see Time zones below; overlapping times are refused). Adding a time offers it to nobody yet.
 2. On an Applied row, **Pass screening & send interview link** opens the **Interview times** dialog
    (`src/app/dashboard/applications-admin/OfferTimesDialog.tsx`, also used by the full-screen sheet): it lists the
-   bookable open times (not booked, more than 12 hours ahead, for the application's program or any program) by Korea
-   day, and you tick the ones this applicant may choose from (at least one, at most 50; **Add times** in the dialog
+   bookable open times (not booked, more than 12 hours ahead, for the application's program or any program) by day in
+   the time zone chosen at its top, and you tick the ones this applicant may choose from (at least one, at most 50; **Add times** in the dialog
    creates new pool times with the same rules, including an optional fixed meeting link, prefilled with the last one
    used when Google Calendar is not connected, and ticks them). **Email N times to the applicant** moves the
    application to Passed screening and emails the link with those times listed (account, student and parent emails);
@@ -66,6 +66,31 @@ its booked time frees the time and deletes the calendar event without emailing t
 Applications that were already at the old "interview" stage before this feature show as Passed screening. Before
 relying on the applicant-facing wording, list them with `npx tsx scripts/interview-stage-check.ts` (dry run, live
 database) and, if their interviews already happened, move them with `--apply`.
+
+## Time zones
+
+Interview times are stored as instants (UTC); a time zone only changes how they are typed and read
+(`src/lib/time-zones.ts`: the zone list, DST-correct conversion, formatting). Korea time stays the reference.
+
+- **Admin.** A **Time zone** select above the date on `/dashboard/interviews` and at the top of the **Interview times**
+  dialog (Korea time until another is picked; remembered per browser in localStorage `cri-admin-interview-tz`, shared
+  by both screens) sets the zone the date and times are typed in. The lists on those screens (upcoming times, recent
+  interviews, the dialog's times and the "Creates N times" preview) are shown in that zone, with Korea time in grey
+  when the clocks differ (and the Korean day when it is another day). Daylight saving is handled: a time the clocks
+  skip (e.g. 02:30 on the second Sunday of March in New York) is refused with a message naming it, a time that happens
+  twice (fall back) is the first of the two, and a window across the change gets its real length. Overlap checks, the
+  12-hour booking lead and the 6-hour change cutoff work on instants and durations, so the zone does not change them.
+- **Emails and other admin views.** Applications, the sheet, the admin notices and the applicant dashboard keep Korea
+  time. The invitation and the later "new times" / "times again" emails list each time in Korea time and, when the
+  dialog shows another zone, in that zone too; an unknown zone falls back to Korea time only. Copy link sends nothing,
+  so it ignores the zone. A line then reads:
+  `- 2026년 12월 16일 (수) 오전 10:00–10:30 (한국 시간) · 12월 15일 (화) 오후 8:00–8:30 (미국 동부)`
+- **Applicant.** `/interview` has a **시간 표시 기준 / Times shown in** select: it starts with the device's zone (the
+  server renders Korea time and the page switches as soon as it loads), offers the listed zones plus the device's, and
+  the choice is remembered in the browser (`cri-interview-tz`). Times are grouped by that zone's days, with the Korea
+  time under each when it differs; the booked time is shown the same way. The zone chosen is sent with the booking
+  (`InterviewSlot.bookedTimeZone`, any valid IANA zone) and gives the "your time" lines of the confirmation, reminder
+  and cancellation emails.
 
 ## Deploying the new tables
 
