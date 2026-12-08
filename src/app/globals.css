@@ -127,4 +127,6 @@ html[lang="ko"] .font-black { font-weight: 800; }
    own top padding, so the document is pushed down by the strip's height while it is shown. */
 html.cri-banner { --banner-h: 2.5rem; scroll-padding-top: 2.5rem; }
 html.cri-banner .cri-page { padding-top: 2.5rem; }
+/* Admins never see the strip (the navbar is hidden for them), so admin surfaces keep no gap for it. */
+html.cri-banner .cri-page:has(#admin-content, [data-admin-fullscreen]) { padding-top: 0; }
 html.cri-banner #mobile-navigation { max-height: calc(100dvh - 150px); }

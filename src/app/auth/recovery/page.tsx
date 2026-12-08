@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import Link from "@/i18n/link";
 import { useT } from '@/i18n/client';
 import type { Dictionary } from '@/i18n/config';
+import { authHref, safeCallbackUrl } from '@/lib/auth-input';
 
 type RecoveryResponse = { code?: string; error?: string; message?: string };
 
@@ -19,6 +20,8 @@ function RecoveryForm() {
   // The reset link's token is a one-time credential. Keep it in state and take it out of the address bar before the
   // analytics and ad scripts (GTM, Meta Pixel) read the page URL; they load after this page's first effects run.
   const [token] = useState(() => params.get('token'));
+  // "Back to sign in" keeps the page the person was going to (e.g. a members-only article).
+  const signInHref = authHref('/auth/login', safeCallbackUrl(params.get('callbackUrl')));
   useEffect(() => {
     if (!params.has('token')) return;
     try {
@@ -49,7 +52,7 @@ function RecoveryForm() {
       {error && <p role="alert" className="text-red-700">{error}</p>}
       <button disabled={busy} className="w-full bg-gray-900 text-white font-semibold rounded-xl p-3 disabled:opacity-50">{busy ? t.auth.recovery.wait : token ? t.auth.recovery.update : t.auth.recovery.send}</button>
     </form>}
-    <Link href="/auth/login" className="block mt-6 text-blue-700 underline">{t.auth.recovery.backToSignIn}</Link><p className="text-sm text-gray-600 mt-6">{t.auth.recovery.help.a}<a href="mailto:support@cri.kr" className="underline">support@cri.kr</a>{t.auth.recovery.help.b}</p>
+    <Link href={signInHref} className="block mt-6 text-blue-700 underline">{t.auth.recovery.backToSignIn}</Link><p className="text-sm text-gray-600 mt-6">{t.auth.recovery.help.a}<a href="mailto:support@cri.kr" className="underline">support@cri.kr</a>{t.auth.recovery.help.b}</p>
   </div>;
 }
 function RecoveryFallback() { const { t } = useT(); return <p className="pt-40 text-center">{t.auth.recovery.loading}</p>; }

@@ -2,7 +2,9 @@
 
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
+import { cancelReleasedEvents, releaseInterviewsOf } from "@/lib/interviews";
 import { revalidatePath } from "next/cache";
+import { forgetMarketingConsent } from "@/lib/marketing-consent";
 
 export async function getUsers() {
   await requireAdmin();
@@ -53,10 +55,22 @@ export async function deleteUser(userId: string) {
   const admin = await requireAdmin();
   if (admin.id === userId) return { success: false, error: "You cannot delete your own administrator account." };
   try {
-    await prisma.user.delete({
-      where: { id: userId },
-    });
+    // One transaction: the account's applications go with it (cascade), so their interview times are freed first;
+    // the person's customer records keep an email opt-out and the address's consent state and log are deleted before
+    // the account (its linked consent rows cascade with it), so a refusal is never lost.
+    const released = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { id: true, email: true } });
+      const applications = await tx.application.findMany({ where: { userId }, select: { id: true } });
+      const events = await releaseInterviewsOf(tx, applications.map((app) => app.id));
+      await forgetMarketingConsent({ email: user.email, userId: user.id }, tx);
+      await tx.user.delete({ where: { id: userId } });
+      return events;
+    }, { timeout: 20_000 });
+    // Calendar events are deleted after the commit (Google is outside the transaction).
+    await cancelReleasedEvents(released);
     revalidatePath("/dashboard/users");
+    revalidatePath("/dashboard/interviews");
+    revalidatePath("/dashboard/contacts");
     return { success: true };
   } catch (error) {
     console.error("Failed to delete user:", error);

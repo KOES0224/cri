@@ -1,4 +1,4 @@
-import { Atom, BookOpen, Compass, GraduationCap, Landmark, PenLine, Trophy, Users, type LucideIcon } from "lucide-react";
+import { Atom, BookOpen, Compass, GraduationCap, Landmark, Lightbulb, PenLine, Trophy, Users, type LucideIcon } from "lucide-react";
 import type { BlogCategory } from "@/lib/blog-categories";
 
 // Stand-in artwork for posts without a photo: a category-coloured panel instead of an empty grey box.
@@ -6,6 +6,7 @@ const STYLES: Record<BlogCategory, { icon: LucideIcon; className: string }> = {
   "Programs & Faculty": { icon: GraduationCap, className: "from-blue-600 to-indigo-700" },
   "Admissions Insights": { icon: Landmark, className: "from-slate-700 to-slate-900" },
   "Research & Writing": { icon: PenLine, className: "from-emerald-600 to-teal-700" },
+  "Research Ideas": { icon: Lightbulb, className: "from-rose-500 to-fuchsia-700" },
   "Competitions & Activities": { icon: Trophy, className: "from-amber-500 to-orange-600" },
   "Majors & Careers": { icon: Compass, className: "from-violet-600 to-purple-700" },
   "Inside CRI": { icon: Users, className: "from-sky-500 to-blue-600" },

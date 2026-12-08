@@ -167,9 +167,15 @@ type ArticleInput = {
   basedOn?: string | null;
   section?: string;
   wordCount?: number;
+  /**
+   * Part of the article is for signed-in members (src/lib/members-only.ts). Marks the page as registration-walled for
+   * Google (paywalled-content markup): the hidden part is the element with class "members-only", which the page renders
+   * only for members and verified Google crawlers. Still no articleBody.
+   */
+  membersOnly?: boolean;
 };
 
-export function articleJsonLd({ path, headline, description, image, published, modified, basedOn, section, wordCount }: ArticleInput): Json {
+export function articleJsonLd({ path, headline, description, image, published, modified, basedOn, section, wordCount, membersOnly }: ArticleInput): Json {
   const url = abs(path);
   return {
     "@context": "https://schema.org",
@@ -188,6 +194,9 @@ export function articleJsonLd({ path, headline, description, image, published, m
     ...(basedOn ? { isBasedOn: basedOn } : {}),
     ...(section ? { articleSection: section } : {}),
     ...(wordCount ? { wordCount } : {}),
+    ...(membersOnly
+      ? { isAccessibleForFree: false, hasPart: { "@type": "WebPageElement", isAccessibleForFree: false, cssSelector: ".members-only" } }
+      : {}),
   };
 }
 

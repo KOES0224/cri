@@ -11,7 +11,7 @@
     "test": "tsx --test tests/*.test.ts",
     "inventory:review": "tsx scripts/update-professor-marketing-bios.ts",
     "inventory:programs": "tsx scripts/update-program-inventory.ts",
-    "test:integration": "tsx --test tests/server.integration.ts tests/conversion-ids.integration.ts tests/program-slugs.integration.ts"
+    "test:integration": "tsx --test --test-concurrency=1 tests/server.integration.ts tests/conversion-ids.integration.ts tests/program-slugs.integration.ts tests/admin.integration.ts tests/interviews.integration.ts tests/members.integration.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
@@ -36,8 +36,10 @@
     "react-markdown": "^9.0.1",
     "rehype-raw": "^7.0.0",
     "remark-gfm": "^4.0.0",
+    "remark-parse": "^11.0.0",
     "resend": "^6.9.3",
     "tailwind-merge": "^3.5.0",
+    "unified": "^11.0.5",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.3.6"
   },

@@ -23,12 +23,12 @@ function Badge({ tone, text, title }: { tone: Tone; text: string; title?: string
 }
 
 const shortProfessor = (p: string | null) => (p ? p.replace(/\s*\(.*$/, "") : "");
-const COLUMNS: [string, string][] = [["Person", "w-[26%]"], ["Programs", "w-[17%]"], ["Student", "w-[17%]"], ["Parent / guardian", "w-[18%]"], ["Channel", "w-[9%]"], ["Note", "w-[9%]"], ["", "w-[4%]"]];
+const COLUMNS: [string, string][] = [["Person", "w-[25%]"], ["Programs", "w-[16%]"], ["Student", "w-[17%]"], ["Parent / guardian", "w-[18%]"], ["Channel", "w-[9%]"], ["Note", "w-[9%]"], ["", "w-20"]];
 
 export default function ContactsTable({ rows }: { rows: ContactRow[] }) {
   const [openId, setOpenId] = useState<string | null>(null);
   return <div className="overflow-x-auto">
-    <table className="w-full min-w-[68rem] table-fixed text-left text-sm">
+    <table className="w-full min-w-[60rem] table-fixed text-left text-sm">
       <colgroup>{COLUMNS.map(([label, width]) => <col key={label || "actions"} className={width} />)}</colgroup>
       <thead className="bg-slate-50 text-xs text-slate-500"><tr>{COLUMNS.map(([label]) => <th key={label || "actions"} scope="col" className="px-4 py-3 font-semibold">{label}</th>)}</tr></thead>
       <tbody className="divide-y divide-slate-100">
@@ -68,7 +68,7 @@ function Row({ row: r, open, onToggle }: { row: ContactRow; open: boolean; onTog
       <td className={cell}>{r.parentName && <p className="font-medium text-slate-700">{r.parentName}</p>}{r.parentEmail && <p className="break-all">{r.parentEmail}</p>}{r.parentPhone && <p className="mt-1 text-slate-500">{r.parentPhone}</p>}{!r.parentName && !r.parentEmail && !r.parentPhone && <span className="text-slate-300">—</span>}</td>
       <td className={cell}><p className="truncate" title={r.channel ?? undefined}>{r.channel}</p>{r.agencyRaw && r.agencyRaw !== r.channel && <p className="truncate text-slate-400" title={r.agencyRaw}>{r.agencyRaw}</p>}</td>
       <td className={cell}><p className="line-clamp-3 whitespace-pre-line" title={r.pinnedNote ?? undefined}>{r.pinnedNote || <span className="text-slate-300">—</span>}</p></td>
-      <td className="px-3 py-3 text-right align-top"><button type="button" onClick={onToggle} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">{open ? "Close" : "Open"}</button></td>
+      <td className="px-3 py-3 text-right align-top"><button type="button" onClick={onToggle} className="whitespace-nowrap rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">{open ? "Close" : "Open"}</button></td>
     </tr>
     {open && <tr className="bg-blue-50/40"><td colSpan={7} className="px-4 pb-5 pt-1"><Editor row={r} suggested={suggested} confirmed={confirmed} /></td></tr>}
   </>;

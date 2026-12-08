@@ -4,9 +4,13 @@ import { redirect } from "next/navigation";
 import StudentDashboard from "./_components/StudentDashboard";
 import ParentDashboard from "./_components/ParentDashboard";
 import AdminDashboard from "./_components/AdminDashboard";
+import MarketingConsentPrompt from "./_components/MarketingConsentPrompt";
+import { marketingPromptFor } from "@/lib/marketing-consent";
 import { prisma } from "@/lib/prisma";
 import { Suspense } from "react";
 import { getGlobalUnreadCount } from "@/app/actions/messages";
+import { stepOf } from "@/lib/application-pipeline";
+import { applicantInterviewView, interviewInfoFor } from "@/lib/interviews";
 
 export default async function DashboardPage() {
   const session = await getServerSession(authOptions);
@@ -39,6 +43,11 @@ export default async function DashboardPage() {
       prisma.applicationDraft.findMany({ where: { userId: session.user.id }, orderBy: { updatedAt: "desc" }, take: 5 }),
       prisma.user.findMany({ where: { parentId: session.user.id }, select: { id: true, name: true, email: true, enrollments: { select: { status: true, program: { select: { title: true } } } } }, orderBy: { name: "asc" } }),
     ]);
+    const interviews = await interviewInfoFor(parentApplications.map((app) => app.id));
+    parentApplications = parentApplications.map((app) => {
+      const step = stepOf(app.status, app.stage);
+      return { ...app, step, interview: applicantInterviewView(step, interviews.get(app.id)) };
+    });
   }
 
   if (isStudent) {
@@ -57,12 +66,17 @@ export default async function DashboardPage() {
       }
     });
 
-    // Pending applications
-    pendingApplicationsData = await prisma.application.findMany({
+    // Applications still in progress (review, interview, waiting for the result), with the interview step's link or booking.
+    const pending = await prisma.application.findMany({
       where: { userId: session.user.id, status: "PENDING" },
-      include: { program: true },
+      select: { id: true, status: true, stage: true, program: { select: { title: true } } },
       orderBy: { createdAt: 'desc' },
       take: 5
+    });
+    const interviews = await interviewInfoFor(pending.map((app) => app.id));
+    pendingApplicationsData = pending.map((app) => {
+      const step = stepOf(app.status, app.stage);
+      return { id: app.id, title: app.program.title, step, interview: applicantInterviewView(step, interviews.get(app.id)) };
     });
 
     // Pending assignments
@@ -84,12 +98,17 @@ export default async function DashboardPage() {
     });
   }
 
+  // Members who were never asked about CRI news by email (signed up before the consent boxes existed, or via a path
+  // without them) get a one-time optional card; it never shows again once they answer.
+  const consentPrompt = await marketingPromptFor(session.user.id);
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-32 pb-10">
+      {consentPrompt && <div className="mb-6"><MarketingConsentPrompt role={consentPrompt.role} /></div>}
       {role === "PARENT" && (
         <ParentDashboard
           name={name}
-          applications={parentApplications.map((app) => ({ id: app.id, title: app.program?.title || "Application", status: app.status, stage: app.stage, submittedAt: app.createdAt.toISOString() }))}
+          applications={parentApplications.map((app) => ({ id: app.id, title: app.program?.title || "Application", step: app.step, interview: app.interview, submittedAt: app.createdAt.toISOString() }))}
           drafts={parentDrafts.map((draft) => ({ programId: draft.programId, updatedAt: draft.updatedAt.toISOString() }))}
           students={linkedStudents.map((student) => ({ id: student.id, name: student.name || student.email, ongoing: student.enrollments.filter((e: any) => e.status === "ONGOING").length, upcoming: student.enrollments.filter((e: any) => e.status === "ACCEPTED").length, completed: student.enrollments.filter((e: any) => e.status === "PAST").length, current: student.enrollments.find((e: any) => e.status === "ONGOING")?.program.title || null }))}
         />

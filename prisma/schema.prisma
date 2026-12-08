@@ -37,6 +37,7 @@ model User {
   leads                Lead[]
   activities           UserActivity[]
   notifications        Notification[]
+  marketingConsents    MarketingConsent[]
 
   // Parent-Student Relationship
   parentId String?
@@ -83,6 +84,47 @@ model VerificationToken {
   expires    DateTime
 
   @@unique([identifier, token])
+}
+
+/// Advertising consent (광고성 정보 수신 동의 and 홍보·마케팅 목적 개인정보 이용 동의) per email address and channel:
+/// current state. Every change is also written to MarketingConsentLog. Rules: src/lib/marketing-consent.ts.
+model MarketingConsent {
+  id             String    @id @default(cuid())
+  email          String    // lower-case
+  channel        String    // MARKETING_USE (PIPA consent) | EMAIL (ad receipt); SMS | KAKAO reserved
+  status         String    // GRANTED | DECLINED | WITHDRAWN; ads need GRANTED on both MARKETING_USE and the channel
+  source         String    // SIGNUP_FORM | ONBOARDING | PROFILE | DASHBOARD_PROMPT | UNSUBSCRIBE_LINK | RESEND_UNSUBSCRIBE | RESEND_COMPLAINT | ADMIN
+  noticeVersion  String?   // MARKETING_NOTICE_VERSION of the wording shown
+  locale         String?
+  grantedAt      DateTime? // the 2-year reminder counts from here
+  withdrawnAt    DateTime?
+  resultNoticeAt DateTime?
+  reminderAt     DateTime? // last 2-year reminder
+  userId         String?
+  user           User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([email, channel])
+  @@index([channel, status])
+  @@index([userId])
+}
+
+/// Append-only proof of who agreed, refused or withdrew, when, where, with which wording, and which notices went out.
+model MarketingConsentLog {
+  id            String   @id @default(cuid())
+  email         String
+  channel       String
+  action        String   // GRANT | DECLINE | WITHDRAW | RESULT_NOTICE | REMINDER_NOTICE
+  source        String
+  noticeVersion String?
+  locale        String?
+  userId        String?
+  actor         String?  // admin name for ADMIN entries
+  note          String?
+  createdAt     DateTime @default(now())
+
+  @@index([email, createdAt])
 }
 
 model Program {
@@ -603,4 +645,39 @@ model PaymentLink {
   paidAt       DateTime?
   createdBy    String?
   createdAt    DateTime  @default(now())
+}
+
+/// Interview times admissions offers (admin: /dashboard/interviews). One applicant per slot.
+/// Rules: src/lib/interviews.ts (booking, reminders, automatic "Interview done"); times are stored in UTC and shown in KST.
+model InterviewSlot {
+  id              String    @id @default(cuid())
+  startsAt        DateTime
+  endsAt          DateTime
+  programId       String? // null = any program
+  meetingUrl      String? // optional fixed link (e.g. Zoom); otherwise Google Meet is created when booked
+  note            String? // admin-only
+  applicationId   String?   @unique // booked by; Postgres allows many NULLs, so one slot per application
+  bookedAt        DateTime?
+  bookedTimeZone  String? // the applicant's browser zone at booking, for the "your time" line of later emails
+  calendarEventId String?
+  meetLink        String? // link created by Google Calendar at booking
+  reminderSentAt  DateTime?
+  createdBy       String?
+  createdAt       DateTime  @default(now())
+
+  @@index([startsAt])
+}
+
+/// Scheduling link sent to an applicant: /interview/<token> (sets a cookie, then /interview?v=<ref>). Newest active invite per application wins. sentTo/sentAt: the last email that went out (null sentTo: never emailed).
+/// slotIds: the InterviewSlot ids admissions chose to offer with this link; the applicant sees and books only those that are still open.
+model InterviewInvite {
+  token         String    @id // 32 random bytes, base64url
+  applicationId String
+  sentTo        String? // comma-separated recipients
+  sentAt        DateTime  @default(now())
+  revokedAt     DateTime?
+  createdBy     String?
+  slotIds       String[]  @default([]) // offered times (InterviewSlot ids); replaced when admissions changes them, same token
+
+  @@index([applicationId])
 }

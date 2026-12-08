@@ -20,7 +20,10 @@ Stack: Next.js 16 (App Router), React 19, Tailwind 4, Prisma 5 (PostgreSQL on Su
 - Public pages: `src/app/page.tsx` (home), `src/app/research/*` (programs), `src/app/research/program/[id]` (detail + Apply), `src/app/apply/*` (application + Toss checkout), `src/app/admissions`, `src/app/contact`
 - Shared program facts: `src/lib/program-policy.ts`; application rules: `src/lib/application-*.ts`
 - Auth: `src/lib/auth.ts`, `src/app/auth/*`
-- Admin dashboard: `src/app/dashboard/*`; full-screen applications sheet (outside the admin shell): `src/app/admin/applications-sheet/*`
+- Admin dashboard: `src/app/dashboard/*`; full-screen applications sheet (outside the admin shell): `src/app/admin/applications-sheet/*`. Shared admin classes: `src/app/dashboard/_components/admin-ui.ts` (tables keep short cells on one line and scroll sideways instead of squeezing).
+- Application steps (지원 → 1차 서류 합격 → 인터뷰 완료 → 2차 인터뷰 합격 → 등록 완료, 불합격) and interview scheduling: `src/lib/application-pipeline.ts`, `src/lib/application-workflow.ts`, `src/lib/interviews.ts`, admin `/dashboard/interviews`, applicant link `/interview/<token>` (sets a cookie, redirects to `/interview`), cron `/api/cron/interviews`; see `docs/interviews.md`
+- Members-only reading (blog category "Research Ideas" / 논문 아이디어 and every success story): rules in `src/lib/members-only.ts`, the cut in `src/lib/lead-in.ts` (the hidden part never reaches a signed-out browser), verified Google crawler in `src/lib/googlebot.ts`
+- Advertising-email consent (Korean law: separate optional opt-ins, result notice, 2-year reminder, one-click withdraw): `src/lib/marketing-consent.ts`, `/unsubscribe/[token]`, cron `/api/cron/marketing`; see `docs/marketing-consent.md`. Never send ads to members without it.
 - Customer directory (enrolled students across cohorts, segments, Resend audiences): `src/app/dashboard/contacts/*`, rules in `src/lib/contacts.ts`, import `scripts/import-contacts.ts`; see `docs/customers.md`
 - KakaoTalk channel chatbot (Open Builder skill → Claude; the channel's 1:1 chat is off, so person-only topics get the office phone): `src/app/api/kakao/skill`, `src/lib/kakao/*`, log at `/dashboard/kakao`; see `docs/kakao-chatbot.md`
 - Data model: `prisma/schema.prisma`

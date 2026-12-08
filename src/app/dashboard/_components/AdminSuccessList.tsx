@@ -5,6 +5,7 @@ import { PlusCircle, Edit, Trash2 } from "lucide-react";
 import SuccessStoryForm from "./SuccessStoryForm";
 import { deleteSuccessStory } from "@/app/actions/success";
 import { useRouter } from "next/navigation";
+import { ui } from "./admin-ui";
 
 type Story = {
   id: string;
@@ -56,12 +57,12 @@ export default function AdminSuccessList({ initialStories }: { initialStories: S
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden min-h-[500px]">
-      <div className="px-6 py-5 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-        <h2 className="text-xl font-bold text-gray-900">Manage Success Stories</h2>
+    <div className={`${ui.card} overflow-hidden`}>
+      <div className={ui.cardHeader}>
+        <h2 className={ui.cardTitle}>Manage Success Stories</h2>
         <button
           onClick={() => setIsCreating(true)}
-          className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm"
+          className={ui.btnPrimary}
         >
           <PlusCircle className="w-4 h-4" />
           New Story
@@ -69,13 +70,13 @@ export default function AdminSuccessList({ initialStories }: { initialStories: S
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[44rem] text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-100 text-gray-600">
             <tr>
               <th className="px-6 py-4 font-medium">Student</th>
-              <th className="px-6 py-4 font-medium hidden md:table-cell">University</th>
-              <th className="px-6 py-4 font-medium hidden lg:table-cell">Major</th>
-              <th className="px-6 py-4 font-medium text-right">Actions</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden md:table-cell">University</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap hidden lg:table-cell">Major</th>
+              <th className="px-6 py-4 font-medium whitespace-nowrap text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
@@ -87,18 +88,18 @@ export default function AdminSuccessList({ initialStories }: { initialStories: S
               </tr>
             ) : (
               initialStories.map((story) => (
-                <tr key={story.id} className="hover:bg-orange-50/30 transition-colors">
+                <tr key={story.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4 font-medium text-gray-900">{story.name}</td>
                   <td className="px-6 py-4 text-gray-500 hidden md:table-cell">{story.university}</td>
                   <td className="px-6 py-4 hidden lg:table-cell">
-                     <span className="px-2.5 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-gray-100 text-gray-800">
+                     <span className="px-2.5 py-1 inline-flex whitespace-nowrap text-xs leading-5 font-semibold rounded-full bg-gray-100 text-gray-800">
                        {story.major}
                      </span>
                   </td>
-                  <td className="px-6 py-4 text-right space-x-3">
+                  <td className="px-6 py-4 text-right whitespace-nowrap space-x-2">
                     <button
                       onClick={() => setEditingStory(story)}
-                      className="text-orange-600 hover:text-orange-900 bg-orange-50 p-2 rounded-md hover:bg-orange-100"
+                      className="text-blue-600 hover:text-blue-900 bg-blue-50 p-2 rounded-md hover:bg-blue-100" title="Edit"
                     >
                       <Edit className="w-4 h-4 inline" />
                     </button>

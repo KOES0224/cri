@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { User } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { PASSWORD_MIN_LENGTH, validNewPassword } from "@/lib/password-policy";
 
 export default function ProfileForm({ user }: { user: { name: string; email: string; isGoogle: boolean } }) {
   const router = useRouter();
@@ -21,8 +22,9 @@ export default function ProfileForm({ user }: { user: { name: string; email: str
       return;
     }
     
-    if (password && password.length < 6) {
-      setMessage({ type: "error", text: "Password must be at least 6 characters." });
+    // Same rule as sign-up (src/lib/password-policy.ts).
+    if (password && !validNewPassword(password)) {
+      setMessage({ type: "error", text: `Password must be at least ${PASSWORD_MIN_LENGTH} characters (up to 72 bytes).` });
       return;
     }
 
@@ -48,7 +50,7 @@ export default function ProfileForm({ user }: { user: { name: string; email: str
   }
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden min-h-[600px]">
+    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
       <div className="px-6 py-5 border-b border-gray-100 bg-gray-50/50 flex justify-between items-center">
         <div>
           <h3 className="text-lg font-medium tracking-tight text-gray-900 flex items-center">
@@ -108,7 +110,7 @@ export default function ProfileForm({ user }: { user: { name: string; email: str
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  minLength={6}
+                  minLength={PASSWORD_MIN_LENGTH}
                   placeholder="••••••••"
                   className="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
                 />
@@ -119,7 +121,7 @@ export default function ProfileForm({ user }: { user: { name: string; email: str
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  minLength={6}
+                  minLength={PASSWORD_MIN_LENGTH}
                   placeholder="••••••••"
                   className="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
                 />

@@ -2,15 +2,19 @@
 
 import Link from "next/link";
 import { GraduationCap, LayoutDashboard, FileText, ArrowRight, Send } from "lucide-react";
+import { APPLICANT_STEP_TEXT, type PipelineStep } from "@/lib/application-pipeline";
+import InterviewNotice, { type InterviewNoticeData } from "../applications/InterviewNotice";
 
-type ParentApplication = { id: string; title: string; status: string; stage: string; submittedAt: string };
+type ParentApplication = { id: string; title: string; step: PipelineStep; interview: InterviewNoticeData; submittedAt: string };
 type ParentDraft = { programId: string; updatedAt: string };
 type LinkedStudent = { id: string; name: string; ongoing: number; upcoming: number; completed: number; current: string | null };
 
+const BADGE = { orange: "bg-orange-100 text-orange-800", blue: "bg-blue-100 text-blue-800", violet: "bg-violet-100 text-violet-800", green: "bg-green-100 text-green-800", red: "bg-red-100 text-red-800" } as const;
+
+/** Wording the family sees for each step (never the admissions labels). */
 function statusLabel(app: ParentApplication) {
-  if (app.status === "ACCEPTED") return { text: app.stage === "ENROLLED" ? "Registered" : "Accepted · registration pending", cls: "bg-green-100 text-green-800" };
-  if (app.status === "REJECTED") return { text: "Declined", cls: "bg-red-100 text-red-800" };
-  return { text: "Under review", cls: "bg-orange-100 text-orange-800" };
+  const text = APPLICANT_STEP_TEXT[app.step];
+  return { text: text.badge, cls: BADGE[text.tone] };
 }
 
 export default function ParentDashboard({ name, applications = [], drafts = [], students = [] }: { name: string; applications?: ParentApplication[]; drafts?: ParentDraft[]; students?: LinkedStudent[] }) {
@@ -78,12 +82,15 @@ export default function ParentDashboard({ name, applications = [], drafts = [], 
             {applications.map((app) => {
               const label = statusLabel(app);
               return (
-                <li key={app.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <p className="font-semibold text-gray-900">{app.title}</p>
-                    <p className="text-xs text-gray-500">Submitted {new Date(app.submittedAt).toLocaleDateString("en-US")}</p>
+                <li key={app.id} className="py-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-gray-900">{app.title}</p>
+                      <p className="text-xs text-gray-500">Submitted {new Date(app.submittedAt).toLocaleDateString("en-US")}</p>
+                    </div>
+                    <span className={`inline-flex items-center self-start whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold sm:self-auto ${label.cls}`}>{label.text}</span>
                   </div>
-                  <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${label.cls}`}>{label.text}</span>
+                  <InterviewNotice step={app.step} interview={app.interview} compact />
                 </li>
               );
             })}

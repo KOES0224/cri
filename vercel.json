@@ -27,6 +27,14 @@
     {
       "path": "/api/cron/webinar?job=reminders&slot=morning-retry",
       "schedule": "40 0 * * *"
+    },
+    {
+      "path": "/api/cron/interviews",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/marketing",
+      "schedule": "0 1 * * *"
     }
   ]
 }

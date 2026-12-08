@@ -1,12 +1,28 @@
 "use server";
 
 import { requireAdmin } from "@/lib/admin";
-import { changeApplication } from "@/lib/application-workflow";
+import { changeApplication, changeApplicationStep } from "@/lib/application-workflow";
+import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
+import { cancelBookingByAdmin, cancelReleasedEvents, checkOfferedTimes, createSlots, ensureInvite, interviewOfferFor, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
+import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl } from "@/lib/interview-slots";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { formatKST } from "@/lib/formatKST";
+
+async function adminActor() {
+  const admin = await requireAdmin();
+  const session = await getServerSession(authOptions);
+  return { id: admin.id, name: session?.user.name || "Administrator" };
+}
+
+function refreshApplicationViews() {
+  revalidatePath("/dashboard", "layout");
+  revalidatePath("/admin/applications-sheet");
+}
+
+const message = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
 export async function getAdminApplications(limit: number = 5) {
   const session = await getServerSession(authOptions);
@@ -53,6 +69,153 @@ export async function updateApplicationStepStatus(stepId: string, status: string
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to update step" };
+  }
+}
+
+/**
+ * Moves an application to a pipeline step (src/lib/application-pipeline.ts) through the shared workflow. "Enrolled"
+ * needs `enrollmentConfirmed` (tuition arrangements and registration checked). Dates come back as ISO strings.
+ */
+export async function setApplicationStep(applicationId: string, step: string, expectedUpdatedAt?: Date | string, enrollmentConfirmed = false) {
+  try {
+    if (!isPipelineStep(step)) throw new Error("Choose one of the listed steps.");
+    const actor = await adminActor();
+    const updated = await changeApplicationStep(applicationId, step, actor, expectedUpdatedAt, enrollmentConfirmed);
+    refreshApplicationViews();
+    return { success: true as const, status: updated.status, stage: updated.stage, step: updated.step, updatedAt: updated.updatedAt.toISOString() };
+  } catch (error) {
+    return { success: false as const, error: message(error, "Unable to change the step.") };
+  }
+}
+
+/** How many distinct times the admin ticked (for "N chosen times were left out"). */
+const chosenCount = (slotIds: unknown) => (Array.isArray(slotIds) ? new Set(slotIds.filter(id => typeof id === "string")).size : 0);
+
+/**
+ * The "Interview times" dialog: the bookable open times for the application's program (with the other applicants each
+ * is offered to) and the times its link offers now. Dates come back as ISO strings.
+ */
+export async function getInterviewOffer(applicationId: string) {
+  try {
+    await adminActor();
+    const offer = await interviewOfferFor(applicationId);
+    if (!offer) return { success: false as const, error: "Application not found." };
+    return {
+      success: true as const,
+      offer: {
+        ...offer,
+        link: offer.link ? { ...offer.link, sentAt: offer.link.sentAt.toISOString() } : null,
+        booked: offer.booked ? { startsAt: offer.booked.startsAt.toISOString(), endsAt: offer.booked.endsAt.toISOString() } : null,
+        times: offer.times.map(time => ({ ...time, startsAt: time.startsAt.toISOString(), endsAt: time.endsAt.toISOString() })),
+      },
+    };
+  } catch (error) {
+    return { success: false as const, error: message(error, "The interview times could not be loaded.") };
+  }
+}
+
+export type InterviewOfferData = Extract<Awaited<ReturnType<typeof getInterviewOffer>>, { success: true }>["offer"];
+
+/**
+ * "Add times" in the dialog: new pool times for any program, with the same rules as /dashboard/interviews (Korea time,
+ * overlapping times refused as a whole, an optional fixed meeting link that must be https). Returns their ids so the
+ * dialog can tick them.
+ */
+export async function addInterviewTimes(plan: { date: string; from: string; to: string; length: number; gap: number; meetingUrl?: string | null }) {
+  let actor: { id: string; name: string };
+  try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
+  const length = Number(plan?.length), gap = Number(plan?.gap);
+  if (!(SLOT_LENGTHS as readonly number[]).includes(length)) return { success: false as const, error: "Choose an interview length." };
+  if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { success: false as const, error: "Choose a gap between interviews." };
+  const meeting = checkMeetingUrl(plan?.meetingUrl);
+  if (!meeting.ok) return { success: false as const, error: meeting.error };
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const result = await createSlots({ date: text(plan?.date), from: text(plan?.from), to: text(plan?.to), length, gap, programId: null, meetingUrl: meeting.url, note: null, createdBy: actor.id });
+  if (!result.ok) return { success: false as const, error: result.error };
+  revalidatePath("/dashboard/interviews");
+  return { success: true as const, created: result.created, ids: result.ids };
+}
+
+/**
+ * "Pass screening & send interview link", from the dialog: the times admissions ticked are checked first (nothing
+ * changes when none of them can be offered); then an application at Applied moves to Passed screening and the link
+ * offering those times is emailed to the applicant (account, student and parent emails), or, with `email: false`, only
+ * made, for Copy link. Already at Passed screening: the link gets the times and is sent the same way.
+ */
+export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt: Date | string | undefined, slotIds: string[], options: { email?: boolean } = {}) {
+  let actor: { id: string; name: string };
+  try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
+  const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true, updatedAt: true, programId: true } });
+  if (!current) return { success: false as const, error: "Application not found." };
+  let updatedAt = current.updatedAt;
+  let status = current.status, stage = current.stage;
+  const step = stepOf(current.status, current.stage);
+  if (step !== "APPLIED" && step !== "SCREENED") return { success: false as const, error: "Only applications at Applied or Passed screening get an interview link." };
+  const offer = await checkOfferedTimes(current.programId, slotIds);
+  if (!offer.ok) return { success: false as const, error: offer.error };
+  if (step === "APPLIED") {
+    try {
+      const updated = await changeApplicationStep(applicationId, "SCREENED", actor, expectedUpdatedAt);
+      ({ updatedAt, status, stage } = updated);
+    } catch (error) {
+      return { success: false as const, error: message(error, "Unable to change the step.") };
+    }
+  }
+  refreshApplicationViews();
+  const moved = step === "APPLIED";
+  const base = { success: true as const, status, stage, step: "SCREENED" as const, updatedAt: updatedAt.toISOString() };
+  try {
+    if (options.email === false) {
+      const invite = await ensureInvite(applicationId, offer.ids, actor.id);
+      return { ...base, url: invite.url, emailed: false, recipients: [] as string[], offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered, warning: null };
+    }
+    const invite = await sendInvite(applicationId, offer.ids, { createdBy: actor.id });
+    return { ...base, url: invite.url, emailed: invite.sent, recipients: invite.recipients, offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered, warning: invite.sent ? null : `${moved ? "Moved to Passed screening, but the" : "The"} email was not sent (${invite.error || "unknown reason"}). The link offers ${invite.offered} time${invite.offered === 1 ? "" : "s"}; the Interview column shows "Link made, not emailed" until a send works. Use Copy link or Resend link.` };
+  } catch (error) {
+    return { ...base, url: null, emailed: false, recipients: [] as string[], offered: 0, dropped: 0, warning: `${moved ? "Moved to Passed screening. " : ""}${message(error, "The link could not be sent.")}` };
+  }
+}
+
+/** Emails the scheduling link of an application at Passed screening, offering the ticked times (same link when one is live). */
+export async function sendInterviewLink(applicationId: string, slotIds: string[]) {
+  try {
+    const actor = await adminActor();
+    const invite = await sendInvite(applicationId, slotIds, { createdBy: actor.id });
+    refreshApplicationViews();
+    if (!invite.sent) return { success: false as const, error: `The email was not sent (${invite.error || "unknown reason"}). The link now offers ${invite.offered} time${invite.offered === 1 ? "" : "s"}; use Copy link instead.`, url: invite.url };
+    return { success: true as const, url: invite.url, recipients: invite.recipients, offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered };
+  } catch (error) {
+    return { success: false as const, error: message(error, "The link could not be sent."), url: null };
+  }
+}
+
+/** The scheduling link offering the ticked times, to paste into KakaoTalk or a message (nothing is emailed). */
+export async function getInterviewLink(applicationId: string, slotIds: string[]) {
+  try {
+    const actor = await adminActor();
+    const invite = await ensureInvite(applicationId, slotIds, actor.id);
+    refreshApplicationViews();
+    return { success: true as const, url: invite.url, offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered };
+  } catch (error) {
+    return { success: false as const, error: message(error, "No link could be made.") };
+  }
+}
+
+/**
+ * Cancels the applicant's booked interview. That time is taken off the times offered to them; while at Passed
+ * screening they are emailed the link to choose another offered time (or told new times will follow when none is open).
+ * `email` says which (src/lib/interviews.ts CancelEmail); `offered` / `offeredOpen` are the link's counts afterwards.
+ */
+export async function cancelInterviewBooking(applicationId: string) {
+  try {
+    const actor = await adminActor();
+    const result = await cancelBookingByAdmin(applicationId, actor.name);
+    if (!result.ok) return { success: false as const, error: result.code === "noBooking" ? "There is no booked interview." : result.code === "started" ? "This interview has already started." : "The booking could not be cancelled." };
+    refreshApplicationViews();
+    revalidatePath("/dashboard/interviews");
+    return { success: true as const, email: result.email, offered: result.offered, offeredOpen: result.offeredOpen };
+  } catch (error) {
+    return { success: false as const, error: message(error, "The booking could not be cancelled.") };
   }
 }
 
@@ -228,12 +391,17 @@ export async function deleteApplication(applicationId: string) {
   }
 
   try {
-    await prisma.application.delete({
-      where: { id: applicationId }
+    // Interview rows carry the application id without a foreign key: free its time and switch its links off.
+    const released = await prisma.$transaction(async tx => {
+      const events = await releaseInterviewsOf(tx, [applicationId]);
+      await tx.application.delete({ where: { id: applicationId } });
+      return events;
     });
-    
+    await cancelReleasedEvents(released);
+
     revalidatePath("/dashboard/applications-admin");
     revalidatePath("/admin/applications-sheet");
+    revalidatePath("/dashboard/interviews");
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to delete application" };
