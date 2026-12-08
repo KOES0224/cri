@@ -5,6 +5,7 @@ import {
   formatSlotEn, formatSlotKo, formatSlotPlainEn, formatSlotShortKo, kstDateKey, kstTime, kstToUtc, overlaps, reminderDue, validTimeZone,
 } from '../src/lib/interview-slots';
 import { INVITE_MAIL_MAX_TIMES, offeredSetHash } from '../src/lib/interview-mail';
+import { zoneName } from '../src/lib/time-zones';
 
 const H = 3600_000;
 const iso = (d: Date) => d.toISOString();
@@ -35,7 +36,8 @@ test('slots are cut from the window by length and gap; the last one ends by the 
   const late = buildSlots({ date: '2026-12-16', from: '23:00', to: '23:59', length: 45, gap: 0 }, now);
   assert.ok('slots' in late);
   assert.equal(iso(late.slots[0].startsAt), '2026-12-16T14:00:00.000Z');
-  assert.deepEqual(buildSlots({ date: '2026-12-16', from: '12:00', to: '10:00', length: 30, gap: 0 }, now), { error: 'order' });
+  assert.deepEqual(buildSlots({ date: '2026-12-16', from: '12:00', to: '10:00', length: 30, gap: 0 }, now), { error: 'order' }, 'past midnight for 22 hours: a slip');
+  assert.deepEqual(buildSlots({ date: '2026-12-16', from: '10:00', to: '10:00', length: 30, gap: 0 }, now), { error: 'order' }, 'no window');
   assert.deepEqual(buildSlots({ date: '2026-12-16', from: '10:00', to: '10:20', length: 30, gap: 0 }, now), { error: 'none' });
   assert.deepEqual(buildSlots({ date: '2026-12-16', from: '10:00', to: '12:00', length: 25, gap: 0 }, now), { error: 'length' });
   assert.deepEqual(buildSlots({ date: '2026-12-16', from: '10:00', to: '12:00', length: 30, gap: 7 }, now), { error: 'gap' });
@@ -83,8 +85,13 @@ test('the visitor’s own time zone is checked and shown only when it differs', 
   assert.equal(formatInZone(start, end, 'Asia/Seoul', 'en'), null);
   assert.equal(formatInZone(start, end, 'Asia/Tokyo', 'en'), null, 'same clock as Seoul');
   assert.equal(formatInZone(start, end, null, 'en'), null);
-  const ny = formatInZone(start, end, 'America/New_York', 'en');
-  assert.ok(ny && ny.includes('(America/New_York)') && ny.includes('8:00'), ny ?? 'null');
+  // Named after the zone (the applicant may have picked a child's zone, so not "your time"), in the site's own words.
+  assert.equal(formatInZone(start, end, 'America/New_York', 'ko'), '미국 동부 시간: 12월 15일 (화) 오후 8:00–8:30');
+  assert.equal(formatInZone(start, end, 'America/New_York', 'en'), 'US Eastern time: Tue 15 Dec, 8:00–8:30 PM');
+  assert.equal(formatInZone(start, end, 'Asia/Saigon', 'ko'), '베트남 시간: 12월 16일 (수) 오전 8:00–8:30', 'another name of a listed zone');
+  assert.equal(formatInZone(start, end, 'ROK', 'en'), null, 'Korea under another name');
+  assert.equal(formatInZone(start, end, 'Asia/Kathmandu', 'en'), `${zoneName('Asia/Kathmandu', 'en')}: Wed 16 Dec, 6:45–7:15 AM`, 'a zone not listed: the runtime’s name');
+  assert.ok(!/Asia\/|America\//.test(formatInZone(start, end, 'Asia/Kathmandu', 'ko') ?? ''), 'no raw zone id');
 });
 
 test('booking rules: 12 hours ahead to book, 6 hours to change, one reminder a day ahead', () => {

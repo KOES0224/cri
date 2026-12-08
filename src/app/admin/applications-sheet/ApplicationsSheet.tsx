@@ -215,13 +215,13 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
 
   // Applied → Passed screening: the "Interview times" dialog (shared with Applications) for `offerRow`.
   const markSaving = (id: string, on: boolean) => setSaving((s) => { const n = { ...s }; if (on) n[id] = true; else delete n[id]; return n; });
-  const submitOffer = async (action: OfferAction, slotIds: string[]): Promise<OfferResult> => {
+  const submitOffer = async (action: OfferAction, slotIds: string[], timeZone: string): Promise<OfferResult> => {
     const row = offerRow;
     if (!row) return { ok: false, error: "Close this window and try again." };
     const name = row.user.name || row.user.email;
     markSaving(row.id, true);
     try {
-      const result = await passScreeningAndSendInvite(row.id, row.updatedAt, slotIds, { email: action === "email" });
+      const result = await passScreeningAndSendInvite(row.id, row.updatedAt, slotIds, { email: action === "email", timeZone });
       if (!result.success) return { ok: false, error: result.error };
       const madeLink = Boolean(result.url);
       setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, interview: { ...r.interview, link: result.emailed ? "emailed" : madeLink ? "made" : r.interview.link, linkSentAt: result.emailed ? new Date().toISOString() : r.interview.linkSentAt, offered: madeLink ? result.offered : r.interview.offered, offeredOpen: madeLink ? result.offered : r.interview.offeredOpen } } : r)));
