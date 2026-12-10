@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { cancelReleasedEvents, releaseInterviewsOf } from "@/lib/interviews";
 import { revalidatePath } from "next/cache";
 import { forgetMarketingConsent } from "@/lib/marketing-consent";
+import { emailsToMatch, sameEmail } from "@/lib/lead-history";
 
 export async function getUsers() {
   await requireAdmin();
@@ -111,7 +112,15 @@ export async function getUserDetails(id: string) {
       }
     });
     if (!user) return null;
-    const { password, sessionVersion, ...safeUser } = user;
+    // Inquiries sent from the same email without signing in belong to this person too. The database match is a
+    // pattern ("_" matches any character), so each row is confirmed as the same address.
+    const [email] = emailsToMatch(user.email);
+    const emailLeads = email ? (await prisma.lead.findMany({
+      where: { userId: null, email: { equals: email, mode: "insensitive" } },
+      include: { notifications: { orderBy: { dueDate: "asc" } }, activities: { orderBy: { createdAt: "desc" } } },
+    })).filter(lead => sameEmail(lead.email, email)) : [];
+    const { password, sessionVersion, ...linkedUser } = user;
+    const safeUser = { ...linkedUser, leads: [...linkedUser.leads, ...emailLeads] };
     return { ...safeUser, notifications: Array.from(new Map([...safeUser.notifications, ...safeUser.leads.flatMap(lead => lead.notifications)].map(item => [item.id,item])).values()).sort((a,b) => a.dueDate.getTime() - b.dueDate.getTime()) };
   } catch (error) {
     console.error("Failed to fetch user details:", error);

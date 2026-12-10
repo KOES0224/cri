@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { formatKST } from "@/lib/formatKST";
+import { buildLeadHistory, emailsToMatch, isRelatedInquiry, sameEmail } from "@/lib/lead-history";
 
 async function requireAdmin() {
   const session = await getServerSession(authOptions);
@@ -40,7 +41,8 @@ export async function createLead(name: string, email?: string) {
   name = name.trim();
   email = email?.trim().toLowerCase();
   if (email) {
-    const duplicate = await prisma.lead.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, select: { id: true } });
+    // The database match is a pattern ("_" matches any character), so the address is confirmed as text.
+    const duplicate = (await prisma.lead.findMany({ where: { email: { equals: email, mode: "insensitive" } }, select: { id: true, email: true }, orderBy: { createdAt: "asc" } })).find(lead => sameEmail(lead.email, email));
     if (duplicate) return { success: false, error: "An inquiry with this email already exists. Open it to review the history before adding another.", existingLeadId: duplicate.id };
   }
 
@@ -75,13 +77,15 @@ export async function createLead(name: string, email?: string) {
   }
 }
 
+const PERSON_SELECT = { id: true, name: true, email: true, image: true, studentCode: true } as const;
+
 export async function getLeadDetails(id: string) {
   await requireAdmin();
-  return prisma.lead.findUnique({
+  const lead = await prisma.lead.findUnique({
     where: { id },
     include: {
       user: {
-        select: { id: true, name: true, email: true, image: true, studentCode: true },
+        select: PERSON_SELECT,
       },
       activities: {
         orderBy: { createdAt: "asc" },
@@ -91,6 +95,44 @@ export async function getLeadDetails(id: string) {
       }
     },
   });
+  if (!lead) return null;
+
+  // The same person can sign up, talk with us, drop off and write again a year later. Everything we know about them
+  // is shown on this inquiry: the notes on their person record and their other inquiries. The person is the linked
+  // account or, for an inquiry sent without signing in, the account with the same email. The database match is a
+  // pattern (ILIKE), so every row it returns is confirmed with sameEmail / isRelatedInquiry (src/lib/lead-history.ts).
+  const [email] = emailsToMatch(lead.email);
+  const matchedUser = !lead.user && email
+    ? (await prisma.user.findMany({ where: { email: { equals: email, mode: "insensitive" } }, select: PERSON_SELECT })).find(user => sameEmail(user.email, email)) ?? null
+    : null;
+  const person = lead.user ?? matchedUser;
+  const emails = emailsToMatch(lead.email, person?.email);
+  const [personRecord, sameEmailOrAccount] = await Promise.all([
+    person
+      ? prisma.user.findUnique({ where: { id: person.id }, select: { activities: true, notifications: true } })
+      : null,
+    person || emails.length
+      ? prisma.lead.findMany({
+          where: { id: { not: lead.id }, OR: [...(person ? [{ userId: person.id }] : []), ...emails.map(value => ({ email: { equals: value, mode: "insensitive" as const } }))] },
+          include: { activities: true, notifications: true },
+          orderBy: { createdAt: "asc" },
+        })
+      : [],
+  ]);
+  const otherLeads = sameEmailOrAccount.filter(other => isRelatedInquiry(other, person?.id ?? null, emails));
+
+  const history = buildLeadHistory(lead, personRecord?.activities ?? [], otherLeads);
+
+  // Reminders of the person record and of the other inquiries are listed too; those of another inquiry carry its name.
+  const notifications = Array.from(new Map(
+    [
+      ...lead.notifications.map(reminder => ({ ...reminder, otherLeadName: null as string | null })),
+      ...(personRecord?.notifications ?? []).map(reminder => ({ ...reminder, otherLeadName: null as string | null })),
+      ...otherLeads.flatMap(other => other.notifications.map(reminder => ({ ...reminder, otherLeadName: other.name as string | null }))),
+    ].map(reminder => [reminder.id, reminder]),
+  ).values()).sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime());
+
+  return { ...lead, notifications, history, matchedUser, otherLeadCount: otherLeads.length };
 }
 
 export async function updateLeadDetails(id: string, data: any) {
@@ -174,6 +216,7 @@ export async function addLeadNote(id: string, note: string) {
   });
 
   revalidatePath(`/dashboard/leads/${id}`);
+  revalidatePath("/dashboard/users/[id]", "page");
   return { success: true };
 }
 
@@ -201,6 +244,7 @@ export async function scheduleNotification(leadId: string, message: string, dueD
     });
 
     revalidatePath(`/dashboard/leads/${leadId}`);
+    revalidatePath("/dashboard/users/[id]", "page");
     return { success: true };
   } catch (error: any) {
     return { success: false, error: error.message };
@@ -249,9 +293,9 @@ export async function deleteNotification(id: string) {
       where: { id }
     });
 
-    if (notification.leadId) {
-      revalidatePath(`/dashboard/leads/${notification.leadId}`);
-    }
+    // The same reminder is listed on the person record and on every inquiry of that person.
+    revalidatePath("/dashboard/leads/[id]", "page");
+    revalidatePath("/dashboard/users/[id]", "page");
     revalidatePath("/dashboard");
     return { success: true };
   } catch (error: any) {
@@ -282,14 +326,17 @@ export async function manuallyLinkLeadToUser(leadId: string, emailOrCode: string
   if (!emailOrCode.trim()) return { success: false, error: "Email or Student Code is required" };
 
   try {
-    const user = await prisma.user.findFirst({
+    // The email match is a pattern in the database ("_" matches any character), so the result is confirmed as text.
+    const typed = emailOrCode.trim();
+    const found = await prisma.user.findMany({
       where: {
         OR: [
-          { email: { equals: emailOrCode.trim(), mode: "insensitive" } },
-          { studentCode: emailOrCode.trim() }
+          { email: { equals: typed, mode: "insensitive" } },
+          { studentCode: typed }
         ]
       }
     });
+    const user = found.find(candidate => candidate.studentCode === typed) ?? found.find(candidate => sameEmail(candidate.email, typed));
 
     if (!user) return { success: false, error: "No user found matching that email or code." };
 
@@ -441,6 +488,7 @@ export async function scheduleGoogleMeeting(leadId: string, title: string, start
     });
 
     revalidatePath(`/dashboard/leads/${leadId}`);
+    revalidatePath("/dashboard/users/[id]", "page");
     return { success: true, eventLink, conferenceLink };
   } catch (error: any) {
     console.error("Calendar API Error:", error);

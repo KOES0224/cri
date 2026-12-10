@@ -5,6 +5,7 @@ import { formatKST } from "@/lib/formatKST";
 import { CheckCircle2, MessageSquare, Tag, Send, Bell, CalendarRange, User as UserIcon } from "lucide-react";
 import { addUserComment, scheduleUserNotification, scheduleUserGoogleMeeting } from "@/app/actions/adminApplications";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 export default function UserActivityTimeline({ user, activities }: { user: any, activities: any[] }) {
   const router = useRouter();
@@ -137,15 +138,15 @@ export default function UserActivityTimeline({ user, activities }: { user: any, 
                 
                 <div className="flex flex-col bg-white border border-gray-100 p-4 rounded-xl shadow-sm hover:shadow-md transition-shadow group-hover:border-blue-100">
                   <div className="flex justify-between items-start">
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                        <span className="text-sm font-bold text-gray-900">{log.adminName || 'Admin'}</span>
                        {log.source === 'lead' && (
-                         <span className="text-[10px] bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full uppercase font-bold tracking-wider">
-                           From Lead
-                         </span>
+                         <Link href={`/dashboard/leads/${log.leadId}`} className="max-w-[16rem] truncate text-[10px] bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-bold tracking-wider hover:underline">
+                           {log.action === 'INQUIRY' ? 'Open inquiry' : `Inquiry: ${log.leadName}`} →
+                         </Link>
                        )}
                     </div>
-                    <span className="text-xs font-bold text-gray-400 bg-gray-50 px-2 py-1 rounded-md">{formatKST(new Date(log.createdAt), 'MMM d, h:mm a')}</span>
+                    <span className="ml-2 shrink-0 text-xs font-bold text-gray-400 bg-gray-50 px-2 py-1 rounded-md">{formatKST(new Date(log.createdAt), 'MMM d, yyyy, h:mm a')}</span>
                   </div>
                   <p className="mt-3 text-sm text-gray-600 leading-relaxed whitespace-pre-wrap">
                     {log.content}

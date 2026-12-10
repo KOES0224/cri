@@ -39,10 +39,13 @@ export default async function AdminUserProfilePage({ params }: { params: Promise
   ]);
   const consent = adConsentSummary(consentRows);
 
-  // Combine UserActivity and LeadActivity for a unified timeline
+  // One timeline: notes on this person record, and each inquiry of this person (its message, then the notes written on it).
   const combinedActivities = [
     ...(user.activities || []).map(a => ({ ...a, source: 'user' })),
-    ...(user.leads?.flatMap(l => l.activities || []) || []).map(a => ({ ...a, source: 'lead' }))
+    ...(user.leads || []).flatMap(l => [
+      ...(l.notes ? [{ id: `inquiry-${l.id}`, action: 'INQUIRY', adminName: `Inquiry from ${l.name}`, content: l.notes, createdAt: l.createdAt, source: 'lead', leadId: l.id, leadName: l.name }] : []),
+      ...(l.activities || []).map(a => ({ ...a, source: 'lead', leadName: l.name })),
+    ]),
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   return (
@@ -149,13 +152,17 @@ export default async function AdminUserProfilePage({ params }: { params: Promise
 
                 {user.leads && user.leads.length > 0 && (
                   <div className="pt-3">
-                    <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Linked inquiries</p>
+                    <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Inquiries</p>
                     <div className="space-y-2">
                        {user.leads.map(lead => (
                          <Link key={lead.id} href={`/dashboard/leads/${lead.id}`} className="block border border-gray-200 rounded-lg p-3 hover:border-blue-300 hover:bg-blue-50 transition-all group">
-                            <div className="flex justify-between items-center text-sm font-medium text-gray-700 group-hover:text-blue-700">
-                               {lead.name}
-                               <span className="text-[10px] bg-gray-100 group-hover:bg-blue-100 px-2 py-0.5 rounded-full">{lead.status}</span>
+                            <div className="flex justify-between items-center gap-2 text-sm font-medium text-gray-700 group-hover:text-blue-700">
+                               <span className="min-w-0 break-words">{lead.name}</span>
+                               <span className="flex shrink-0 items-center gap-1">
+                                 {/* Sent without signing in: found by its email, not linked to the account. */}
+                                 {!lead.userId && <span className="text-[10px] bg-amber-50 text-amber-800 px-2 py-0.5 rounded-full">same email</span>}
+                                 <span className="text-[10px] bg-gray-100 group-hover:bg-blue-100 px-2 py-0.5 rounded-full">{lead.status}</span>
+                               </span>
                             </div>
                          </Link>
                        ))}
