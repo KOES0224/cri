@@ -6,7 +6,7 @@ import { Trash2, Link as LinkIcon, UserCheck } from "lucide-react";
 import { deleteLead, manuallyLinkLeadToUser } from "@/app/actions/crm";
 import Link from "next/link";
 
-export default function LeadHeaderActions({ leadId, linkedUser, createdBy }: { leadId: string, linkedUser: any, createdBy: string | null }) {
+export default function LeadHeaderActions({ leadId, linkedUser, createdBy, personName }: { leadId: string, linkedUser: any, createdBy: string | null, personName?: string | null }) {
   const router = useRouter();
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -17,7 +17,9 @@ export default function LeadHeaderActions({ leadId, linkedUser, createdBy }: { l
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
 
   const handleDelete = async () => {
-    if (!window.confirm("Are you sure you want to permanently delete this inquiry and its history? This cannot be undone.")) return;
+    // Notes and reminders written on an inquiry also show on the person record, and they are deleted with the inquiry.
+    const alsoGone = personName ? ` Notes and reminders written on this inquiry will also disappear from ${personName}'s person record.` : "";
+    if (!window.confirm(`Are you sure you want to permanently delete this inquiry and its history?${alsoGone} This cannot be undone.`)) return;
 
     setIsDeleting(true);
     const res = await deleteLead(leadId);
