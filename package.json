@@ -11,7 +11,7 @@
     "test": "tsx --test tests/*.test.ts",
     "inventory:review": "tsx scripts/update-professor-marketing-bios.ts",
     "inventory:programs": "tsx scripts/update-program-inventory.ts",
-    "test:integration": "tsx --test --test-concurrency=1 tests/server.integration.ts tests/conversion-ids.integration.ts tests/program-slugs.integration.ts tests/admin.integration.ts tests/interviews.integration.ts tests/members.integration.ts tests/kakao-signup.integration.ts"
+    "test:integration": "tsx --test --test-concurrency=1 tests/server.integration.ts tests/conversion-ids.integration.ts tests/program-slugs.integration.ts tests/admin.integration.ts tests/interviews.integration.ts tests/members.integration.ts tests/lead-history.integration.ts tests/kakao-signup.integration.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

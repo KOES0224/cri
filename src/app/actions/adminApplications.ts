@@ -5,6 +5,7 @@ import { changeApplication, changeApplicationStep } from "@/lib/application-work
 import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
 import { cancelBookingByAdmin, cancelReleasedEvents, checkOfferedTimes, createSlots, ensureInvite, interviewOfferFor, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
 import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl } from "@/lib/interview-slots";
+import { KOREA_TIME_ZONE, isSupportedTimeZone } from "@/lib/time-zones";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -116,33 +117,48 @@ export async function getInterviewOffer(applicationId: string) {
 
 export type InterviewOfferData = Extract<Awaited<ReturnType<typeof getInterviewOffer>>, { success: true }>["offer"];
 
+/** A time zone sent by the dialog: left out means Korea time; anything sent must be a valid IANA zone. */
+function requestedZone(value: unknown): { ok: true; zone: string } | { ok: false } {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return { ok: true, zone: KOREA_TIME_ZONE };
+  const zone = typeof value === "string" ? value.trim() : value;
+  return isSupportedTimeZone(zone) ? { ok: true, zone } : { ok: false };
+}
+
 /**
- * "Add times" in the dialog: new pool times for any program, with the same rules as /dashboard/interviews (Korea time,
- * overlapping times refused as a whole, an optional fixed meeting link that must be https). Returns their ids so the
- * dialog can tick them.
+ * "Add times" in the dialog: new pool times for any program, with the same rules as /dashboard/interviews (typed in
+ * the dialog's time zone, Korea time by default; overlapping times refused as a whole; an optional fixed meeting link
+ * that must be https). Returns their ids so the dialog can tick them.
  */
-export async function addInterviewTimes(plan: { date: string; from: string; to: string; length: number; gap: number; meetingUrl?: string | null }) {
+export async function addInterviewTimes(plan: { date: string; from: string; to: string; length: number; gap: number; meetingUrl?: string | null; timeZone?: string | null }) {
   let actor: { id: string; name: string };
   try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
   const length = Number(plan?.length), gap = Number(plan?.gap);
   if (!(SLOT_LENGTHS as readonly number[]).includes(length)) return { success: false as const, error: "Choose an interview length." };
   if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { success: false as const, error: "Choose a gap between interviews." };
+  const zone = requestedZone(plan?.timeZone);
+  if (!zone.ok) return { success: false as const, error: "Choose a valid time zone." };
   const meeting = checkMeetingUrl(plan?.meetingUrl);
   if (!meeting.ok) return { success: false as const, error: meeting.error };
   const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-  const result = await createSlots({ date: text(plan?.date), from: text(plan?.from), to: text(plan?.to), length, gap, programId: null, meetingUrl: meeting.url, note: null, createdBy: actor.id });
+  const result = await createSlots({ date: text(plan?.date), from: text(plan?.from), to: text(plan?.to), length, gap, timeZone: zone.zone, programId: null, meetingUrl: meeting.url, note: null, createdBy: actor.id });
   if (!result.ok) return { success: false as const, error: result.error };
   revalidatePath("/dashboard/interviews");
   return { success: true as const, created: result.created, ids: result.ids };
+}
+
+/** The dialog's zone for an invitation email: a valid zone other than Korea's adds its times; anything else, none. */
+function inviteZone(value: unknown): string | null {
+  return typeof value === "string" && isSupportedTimeZone(value.trim()) ? value.trim() : null;
 }
 
 /**
  * "Pass screening & send interview link", from the dialog: the times admissions ticked are checked first (nothing
  * changes when none of them can be offered); then an application at Applied moves to Passed screening and the link
  * offering those times is emailed to the applicant (account, student and parent emails), or, with `email: false`, only
- * made, for Copy link. Already at Passed screening: the link gets the times and is sent the same way.
+ * made, for Copy link. Already at Passed screening: the link gets the times and is sent the same way. `timeZone`: the
+ * zone the dialog shows; the email then lists each time in it as well as in Korea time (nothing is emailed on Copy).
  */
-export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt: Date | string | undefined, slotIds: string[], options: { email?: boolean } = {}) {
+export async function passScreeningAndSendInvite(applicationId: string, expectedUpdatedAt: Date | string | undefined, slotIds: string[], options: { email?: boolean; timeZone?: string | null } = {}) {
   let actor: { id: string; name: string };
   try { actor = await adminActor(); } catch (error) { return { success: false as const, error: message(error, "Unauthorized") }; }
   const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true, updatedAt: true, programId: true } });
@@ -169,18 +185,21 @@ export async function passScreeningAndSendInvite(applicationId: string, expected
       const invite = await ensureInvite(applicationId, offer.ids, actor.id);
       return { ...base, url: invite.url, emailed: false, recipients: [] as string[], offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered, warning: null };
     }
-    const invite = await sendInvite(applicationId, offer.ids, { createdBy: actor.id });
+    const invite = await sendInvite(applicationId, offer.ids, { createdBy: actor.id, timeZone: inviteZone(options.timeZone) });
     return { ...base, url: invite.url, emailed: invite.sent, recipients: invite.recipients, offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered, warning: invite.sent ? null : `${moved ? "Moved to Passed screening, but the" : "The"} email was not sent (${invite.error || "unknown reason"}). The link offers ${invite.offered} time${invite.offered === 1 ? "" : "s"}; the Interview column shows "Link made, not emailed" until a send works. Use Copy link or Resend link.` };
   } catch (error) {
     return { ...base, url: null, emailed: false, recipients: [] as string[], offered: 0, dropped: 0, warning: `${moved ? "Moved to Passed screening. " : ""}${message(error, "The link could not be sent.")}` };
   }
 }
 
-/** Emails the scheduling link of an application at Passed screening, offering the ticked times (same link when one is live). */
-export async function sendInterviewLink(applicationId: string, slotIds: string[]) {
+/**
+ * Emails the scheduling link of an application at Passed screening, offering the ticked times (same link when one is
+ * live), in Korea time and, when the dialog shows another zone (`timeZone`), in that zone too.
+ */
+export async function sendInterviewLink(applicationId: string, slotIds: string[], timeZone?: string | null) {
   try {
     const actor = await adminActor();
-    const invite = await sendInvite(applicationId, slotIds, { createdBy: actor.id });
+    const invite = await sendInvite(applicationId, slotIds, { createdBy: actor.id, timeZone: inviteZone(timeZone) });
     refreshApplicationViews();
     if (!invite.sent) return { success: false as const, error: `The email was not sent (${invite.error || "unknown reason"}). The link now offers ${invite.offered} time${invite.offered === 1 ? "" : "s"}; use Copy link instead.`, url: invite.url };
     return { success: true as const, url: invite.url, recipients: invite.recipients, offered: invite.offered, dropped: chosenCount(slotIds) - invite.offered };

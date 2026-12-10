@@ -2,37 +2,30 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarCheck, CalendarPlus, CheckCircle2, Video } from "lucide-react";
+import { CalendarCheck, CalendarPlus, CheckCircle2, Globe2, Video } from "lucide-react";
 import { bookInterviewTime, cancelInterviewTime } from "@/app/actions/interviews";
 import { getDictionary, type Locale } from "@/i18n/config";
-import { formatKstDayEn, formatKstDayKo, formatKstRangeKo, formatSlotEn, formatSlotKo, kstDateKey, kstTime } from "@/lib/interview-slots";
+import { APPLICANT_INTERVIEW_ZONE, useTimeZonePreference } from "@/lib/time-zone-preference";
+import { KOREA_TIME_ZONE, choiceFor, clocksChangeOver, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatTimeIn, sameClockAsKorea, sameTimeZone, zoneChoices, zoneName, zoneShort } from "@/lib/time-zones";
 
 type Slot = { id: string; startsAt: string; endsAt: string };
 /** `rebookable`: after cancelling, something could be booked again (another offered time, or this one, 12+ hours ahead). */
 type Booking = Slot & { meetingLink: string | null; changeable: boolean; rebookable: boolean };
 type Flash = "booked" | "moved" | "cancelled" | null;
 
-/** The visitor's own clock for a time, when it differs from Korea time ("Tue, Dec 15, 8:00 PM–8:30 PM"). */
-function localRange(start: Date, end: Date, zone: string | null, locale: Locale): string | null {
-  if (!zone) return null;
-  try {
-    const tag = locale === "ko" ? "ko-KR" : "en-US";
-    const parts = (timeZone: string) => new Intl.DateTimeFormat("en-US", { timeZone, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(start);
-    if (parts(zone) === parts("Asia/Seoul")) return null;
-    const day = new Intl.DateTimeFormat(tag, { timeZone: zone, weekday: "short", month: "short", day: "numeric" }).format(start);
-    const time = (at: Date) => new Intl.DateTimeFormat(tag, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(at);
-    return `${day} ${time(start)}–${time(end)}`;
-  } catch { return null; }
-}
-
 /**
  * `inviteRef` names the link (src/lib/interview-link.ts); the token itself stays in the httpOnly cookie, never on the
  * page. `slots` are the times admissions offered with this link that can still be booked (the booked one excluded).
+ * Times are shown in the zone the applicant picks above them (the device's zone until they pick one; kept in this
+ * browser), grouped by that zone's days, with Korea time under each when the clocks differ. The server renders Korea
+ * time and the page switches right after it loads. The zone picked is sent with the booking: the emails then give
+ * the time in it too. The zone names (EST or EDT …) are those of the booked time, or of the times listed; when the
+ * clocks change between those, each day heading names its own.
  */
 export default function InterviewPicker({ inviteRef, locale, firstName, programTitle, booking, slots }: { inviteRef: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
   const t = getDictionary(locale).interview;
   const router = useRouter();
-  const [zone, setZone] = useState<string | null>(null);
+  const { zone, device, setZone } = useTimeZonePreference(APPLICANT_INTERVIEW_ZONE, "device");
   const [selected, setSelected] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [busy, setBusy] = useState<"book" | "cancel" | null>(null);
@@ -40,39 +33,67 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   // A key, not the text: what "cancelled" says depends on whether the page then has times to choose from.
   const [flash, setFlash] = useState<Flash>(null);
 
-  useEffect(() => {
-    try {
-      const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (own && own !== "Asia/Seoul") setZone(own);
-    } catch {}
-  }, []);
   // A slot that disappeared after a refresh (taken by someone else) is no longer selected.
   useEffect(() => { if (selected && !slots.some(slot => slot.id === selected)) setSelected(null); }, [slots, selected]);
 
+  // The times listed, and whether the zone's clocks change between them (then each day heading says EST or EDT …).
+  const listed = useMemo(() => slots.map(slot => new Date(slot.startsAt)), [slots]);
+  const listChanges = useMemo(() => listed.length > 1 && clocksChangeOver(zone, listed), [listed, zone]);
+
+  // Days of the zone shown (the slots come sorted by time).
   const days = useMemo(() => {
     const groups = new Map<string, { label: string; slots: Slot[] }>();
     for (const slot of slots) {
       const start = new Date(slot.startsAt);
-      const key = kstDateKey(start);
-      if (!groups.has(key)) groups.set(key, { label: locale === "ko" ? formatKstDayKo(start) : formatKstDayEn(start), slots: [] });
+      const key = dateKeyIn(start, zone);
+      if (!groups.has(key)) groups.set(key, { label: formatDayIn(start, zone, locale), slots: [] });
       groups.get(key)!.slots.push(slot);
     }
-    return Array.from(groups.entries());
-  }, [slots, locale]);
+    const list = Array.from(groups.entries());
+    return listChanges ? list.map(([key, day]) => [key, { ...day, label: `${day.label} · ${zoneShort(zone, day.slots.map(slot => new Date(slot.startsAt)))}` }] as const) : list;
+  }, [slots, locale, zone, listChanges]);
 
-  const range = (slot: Slot) => {
-    const start = new Date(slot.startsAt), end = new Date(slot.endsAt);
-    return locale === "ko" ? formatKstRangeKo(start, end) : `${kstTime(start)}–${kstTime(end)}`;
+  const differs = (slot: Slot) => !sameClockAsKorea(new Date(slot.startsAt), zone) || !sameClockAsKorea(new Date(slot.endsAt), zone);
+  /** "오후 8:00–8:30" in the zone shown. */
+  const range = (slot: Slot) => formatRangeIn(new Date(slot.startsAt), new Date(slot.endsAt), zone, locale);
+  /** "한국 시간 오전 10:00" under a time shown in another zone (with the Korean day when it is another day). */
+  const koreaStart = (slot: Slot) => {
+    if (!differs(slot)) return null;
+    const start = new Date(slot.startsAt);
+    const day = dateKeyIn(start, KOREA_TIME_ZONE) !== dateKeyIn(start, zone) ? `${formatDayIn(start, KOREA_TIME_ZONE, locale)} ` : "";
+    return t.koreaTimeAt(`${day}${formatTimeIn(start, KOREA_TIME_ZONE, locale)}`);
   };
-  const full = (slot: Slot) => {
-    const start = new Date(slot.startsAt), end = new Date(slot.endsAt);
-    return locale === "ko" ? `${formatSlotKo(start, end)} (한국 시간)` : formatSlotEn(start, end);
-  };
+  /** "2026년 12월 15일 (화) 오후 8:00–8:30 (미국 동부 시간)" */
+  const full = (slot: Slot) => `${formatSlotIn(new Date(slot.startsAt), new Date(slot.endsAt), zone, locale, { year: true })} (${zoneName(zone, locale)})`;
+  /** The same time in Korea time, when the zone shown is another clock. */
+  const koreaFull = (slot: Slot) => (differs(slot) ? formatSlotIn(new Date(slot.startsAt), new Date(slot.endsAt), KOREA_TIME_ZONE, locale, { year: true }) : null);
+
+  // The chosen time, while it is still on the list (a refresh may have taken it away).
+  const selectedSlot = selected ? slots.find(slot => slot.id === selected) ?? null : null;
+
+  // The zone picker: the listed zones plus this device's (named as such) and the current choice when the list lacks
+  // them; their abbreviations (EST or EDT …) are those of the booked time on its page, else of the times listed.
+  const showsBooking = Boolean(booking && !changing);
+  const bookingStart = booking?.startsAt, bookingEnd = booking?.endsAt;
+  const labelAt = useMemo(() => (showsBooking && bookingStart && bookingEnd ? [new Date(bookingStart), new Date(bookingEnd)] : listed), [showsBooking, bookingStart, bookingEnd, listed]);
+  const choices = useMemo(() => (labelAt.length ? zoneChoices(locale, labelAt, [zone, device]) : []), [labelAt, locale, zone, device]);
+  const zonePicker = labelAt.length > 0 && (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <label htmlFor="interview-zone" className="flex items-center gap-1.5 text-sm font-semibold text-slate-700"><Globe2 className="h-4 w-4 text-blue-700" aria-hidden="true" />{t.zoneLabel}</label>
+        <select id="interview-zone" value={choiceFor(choices, zone)} onChange={event => setZone(event.target.value)} className="min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 sm:flex-none">
+          {choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}{device && sameTimeZone(choice.id, device) ? ` · ${t.thisDevice}` : ""}</option>)}
+        </select>
+      </div>
+      <p className="mt-2 text-xs text-slate-500">{t.zoneHint}</p>
+    </div>
+  );
 
   async function confirm() {
     if (!selected) { setError(t.selectFirst); return; }
     setBusy("book"); setError(""); setFlash(null);
     try {
+      // The zone the times were shown in: the emails add "your time" lines in it.
       const result = await bookInterviewTime(inviteRef, selected, zone);
       if (!result.ok) {
         setError(t.errors[result.code] ?? t.errors.failed);
@@ -106,18 +127,18 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
   const errorBox = error && <p role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</p>;
 
   if (booking && !changing) {
-    const start = new Date(booking.startsAt), end = new Date(booking.endsAt);
-    const local = localRange(start, end, zone, locale);
+    const korea = koreaFull(booking);
     return <>
       <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{t.bookedTitle}</h1>
       <p className="mt-2 text-slate-600">{t.bookedIntro(programTitle)}</p>
       {flashBox(!booking.rebookable)}
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <dl className="space-y-4">
+        {zonePicker}
+        <dl className="mt-6 space-y-4">
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t.when}</dt>
             <dd className="mt-1 flex items-start gap-2 text-lg font-bold text-slate-900"><CalendarCheck className="mt-1 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />{full(booking)}</dd>
-            {local && <dd className="mt-1 pl-7 text-sm text-slate-600">{t.yourTime(zone!)}: {local}</dd>}
+            {korea && <dd className="mt-1 pl-7 text-sm text-slate-600">{t.koreaTime}: {korea}</dd>}
           </div>
           <div>
             <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t.meetingLink}</dt>
@@ -153,8 +174,8 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
     {!changing && <p className="mt-2 text-slate-600">{t.intro(firstName, programTitle)}</p>}
     {flashBox()}
     <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-      <p className="text-sm text-slate-600">{t.timesInKorea}{zone && <span className="block text-slate-500">{t.localNote(zone)}</span>}</p>
-      {slots.length === 0 ? <p className="mt-6 rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noOtherTimes}</p> : (
+      {slots.length === 0 ? <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noOtherTimes}</p> : <>
+        {zonePicker}
         <fieldset className="mt-6 space-y-6">
           <legend className="sr-only">{t.pick}</legend>
           {days.map(([key, day]) => (
@@ -163,23 +184,23 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {day.slots.map(slot => {
                   const on = selected === slot.id;
-                  const local = localRange(new Date(slot.startsAt), new Date(slot.endsAt), zone, locale);
+                  const korea = koreaStart(slot);
                   return <button key={slot.id} type="button" aria-pressed={on} onClick={() => { setSelected(slot.id); setError(""); }} className={`rounded-xl border px-4 py-3 text-left transition-colors ${on ? "border-blue-600 bg-blue-50 ring-2 ring-blue-200" : "border-slate-200 bg-white hover:border-blue-300"}`}>
                     <span className="block font-semibold tabular-nums text-slate-900">{range(slot)}</span>
-                    {local && <span className="mt-0.5 block text-xs text-slate-500">{local}</span>}
+                    {korea && <span className="mt-0.5 block text-xs text-slate-500">{korea}</span>}
                   </button>;
                 })}
               </div>
             </div>
           ))}
         </fieldset>
-      )}
+      </>}
       {errorBox}
       <div className="mt-6 flex flex-wrap gap-2">
         {slots.length > 0 && <button type="button" onClick={() => void confirm()} disabled={busy !== null || !selected} className="rounded-xl bg-blue-700 px-5 py-3 text-base font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">{busy === "book" ? t.confirming : t.confirm}</button>}
         {changing && <button type="button" onClick={() => { setChanging(false); setSelected(null); setError(""); }} className="rounded-xl border border-slate-200 bg-white px-5 py-3 text-base font-semibold text-slate-800 hover:bg-slate-50">{t.keep}</button>}
       </div>
-      {selected && <p className="mt-3 text-sm text-slate-600">{full(slots.find(slot => slot.id === selected) ?? slots[0])}</p>}
+      {selectedSlot && <p className="mt-3 text-sm text-slate-600">{full(selectedSlot)}{koreaFull(selectedSlot) && <span className="block text-slate-500">{t.koreaTime}: {koreaFull(selectedSlot)}</span>}</p>}
     </section>
   </>;
 }

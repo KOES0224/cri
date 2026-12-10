@@ -73,12 +73,13 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
   // The "Interview times" dialog (src/app/dashboard/applications-admin/OfferTimesDialog.tsx), held here rather than in
   // the row: moving an Applied row to Passed screening refreshes the list, and the row may leave the current tab.
   const [offer, setOffer] = useState<{ app: AdminApplicationRow; step: PipelineStep } | null>(null);
-  const submitOffer = async (action: OfferAction, slotIds: string[]): Promise<OfferResult> => {
+  // `timeZone`: the zone the dialog shows; an emailed link lists the times in it as well as in Korea time.
+  const submitOffer = async (action: OfferAction, slotIds: string[], timeZone: string): Promise<OfferResult> => {
     if (!offer) return { ok: false, error: "Close this window and try again." };
     const { app, step } = offer;
     const who = app.studentName || app.user.name || app.user.email;
     if (step === "APPLIED") {
-      const result = await passScreeningAndSendInvite(app.id, app.updatedAt, slotIds, { email: action === "email" });
+      const result = await passScreeningAndSendInvite(app.id, app.updatedAt, slotIds, { email: action === "email", timeZone });
       if (!result.success) return { ok: false, error: result.error };
       patchRow(app.id, { status: result.status, stage: result.stage, updatedAt: result.updatedAt });
       router.refresh();
@@ -92,7 +93,7 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
       return { ok: true, url: action === "copy" ? result.url : null, offered: result.offered };
     }
     if (action === "email") {
-      const result = await sendInterviewLink(app.id, slotIds);
+      const result = await sendInterviewLink(app.id, slotIds, timeZone);
       router.refresh();
       if (!result.success) return { ok: false, error: result.error };
       addNotice({ text: `${who}: link emailed to ${result.recipients.join(", ")} (offers ${timesText(result.offered)}).${leftOut(result.dropped)}`, ok: true });

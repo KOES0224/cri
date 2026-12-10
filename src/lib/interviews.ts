@@ -5,7 +5,8 @@ import { SITE_ORIGIN } from "@/lib/notify";
 import { splitEmails, validEmail } from "@/lib/contacts";
 import { stepFields, stepOf, stepWhere } from "@/lib/application-pipeline";
 import { AUTOMATIC_ACTOR, changeApplication } from "@/lib/application-workflow";
-import { BOOKING_LEAD_MS, MAX_OFFERED_TIMES, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, kstDateKey, reminderDue, validTimeZone, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
+import { BOOKING_LEAD_MS, MAX_OFFERED_TIMES, REMINDER_MIN_LEAD_MS, REMINDER_WINDOW_MS, applicantCanChange, buildSlots, findOverlap, formatSlotEn, formatSlotPlainEn, kstDateKey, reminderDue, validTimeZone, windowEnd, type SlotPlan, type SlotPlanError } from "@/lib/interview-slots";
+import { KOREA_TIME_ZONE, formatSlotPlainIn, isKoreaTimeZone, resolveZonedTime, zoneTag } from "@/lib/time-zones";
 import { RELEASED_SLOT } from "@/lib/interview-rules";
 import { validInviteToken } from "@/lib/interview-link";
 import { buildIcs } from "@/lib/ics";
@@ -187,10 +188,11 @@ export async function ensureInvite(applicationId: string, slotIds: unknown, crea
  * Emails the scheduling link with the times offered (the live link with its new set of times, or a new link when
  * there is none). The first email with a link is the invitation (screening passed, congratulations); once one went out,
  * later emails with the same link only give the times again, as new times replacing the earlier ones when the set
- * changed. `sentTo` and `sentAt` are written only once the email went out, so the admin list never shows a link
- * as emailed when the send failed ("Link made, not emailed"); the offered times are saved either way.
+ * changed. The times are listed in Korea time, and also in `timeZone` when admissions chose another zone in the dialog.
+ * `sentTo` and `sentAt` are written only once the email went out, so the admin list never shows a link as emailed
+ * when the send failed ("Link made, not emailed"); the offered times are saved either way.
  */
-export async function sendInvite(applicationId: string, slotIds: unknown, options: { createdBy?: string | null } = {}): Promise<{ token: string; url: string; recipients: string[]; sent: boolean; error?: string; offered: number; dropped: number }> {
+export async function sendInvite(applicationId: string, slotIds: unknown, options: { createdBy?: string | null; timeZone?: string | null } = {}): Promise<{ token: string; url: string; recipients: string[]; sent: boolean; error?: string; offered: number; dropped: number }> {
   const app = await requireScreened(applicationId);
   const offer = await checkOfferedTimes(app.programId, slotIds);
   if (!offer.ok) throw new Error(offer.error);
@@ -198,7 +200,8 @@ export async function sendInvite(applicationId: string, slotIds: unknown, option
   if (!recipients.length) throw new Error("This application has no valid email address. Use Copy link and send it another way.");
   const { token, url, previous } = await createInvite(applicationId, offer.ids, { createdBy: options.createdBy });
   const followUp = previous?.emailed ? { newTimes: !sameSet(previous.slotIds, offer.ids) } : null;
-  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots, followUp });
+  // `timeZone`: the zone admissions viewed the times in; the email then gives each time in it too (checked there).
+  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots, followUp, timeZone: options.timeZone ?? null });
   if (mail.sent) await prisma.interviewInvite.updateMany({ where: { token }, data: { sentAt: new Date(), sentTo: recipients.join(", ") } });
   return { token, url, recipients, sent: mail.sent, error: mail.error, offered: offer.ids.length, dropped: offer.dropped };
 }
@@ -297,21 +300,52 @@ export async function interviewOfferFor(applicationId: string, now = new Date())
 const PLAN_ERRORS: Record<SlotPlanError, string> = {
   date: "Enter a valid date.",
   time: "Enter the start and end times as HH:MM.",
-  order: "The end time must be after the start time.",
+  order: "The end time must be after the start time. A window can run past midnight into the next day for up to 12 hours (e.g. 19:00 to 04:00).",
   length: "Choose an interview length of 15, 20, 30, 45 or 60 minutes.",
   gap: "Choose a gap of 0, 5, 10 or 15 minutes.",
   none: "No interview fits between those times. Make the window longer or the interviews shorter.",
   tooMany: "That makes more than 48 interviews. Add them in two parts.",
   past: "Those times have already passed.",
+  nonexistent: "That time does not exist on that date in the chosen time zone: the clocks go forward that night. Choose times outside the skipped hour.",
+  zone: "Choose a valid time zone.",
 };
 
 /**
- * Admin: times from one "date, from, to, length, gap" entry (the interviews page, or "Add times" in the offer dialog).
- * Refused as a whole when any of them overlaps a time that exists. Returns the new times' ids, oldest first.
+ * What the admin is told, naming the times the clocks skip and their days ("02:30 on 2027-03-14 does not exist in US
+ * Eastern …"; the end of a window past midnight is on the next day).
+ */
+function planError(plan: SlotPlan, error: SlotPlanError): string {
+  if (error !== "nonexistent") return PLAN_ERRORS[error];
+  const zone = plan.timeZone || KOREA_TIME_ZONE;
+  const endDate = windowEnd(plan)?.date ?? plan.date;
+  const ends = [{ date: plan.date, time: plan.from }, { date: endDate, time: plan.to }];
+  const skipped = ends
+    .filter((end, index) => !(index === 1 && end.date === ends[0].date && end.time === ends[0].time))
+    .filter((end) => {
+      const resolved = resolveZonedTime(end.date, end.time, zone);
+      return !resolved.ok && resolved.error === "nonexistent";
+    });
+  if (!skipped.length) return PLAN_ERRORS.nonexistent;
+  const named = skipped.every((end) => end.date === skipped[0].date)
+    ? `${skipped.map((end) => end.time).join(" and ")} on ${skipped[0].date}`
+    : skipped.map((end) => `${end.time} on ${end.date}`).join(" and ");
+  return `${named} ${skipped.length === 1 ? "does" : "do"} not exist in ${zoneTag(zone, "en")} (${zone}): the clocks go forward an hour that night. Choose times outside the skipped hour.`;
+}
+
+/** A time for admin messages: Korea time, with the zone the admin typed in first when it is another one. */
+function adminSlotText(start: Date, end: Date, zone: string): string {
+  return isKoreaTimeZone(zone) ? formatSlotEn(start, end) : `${formatSlotPlainIn(start, end, zone)} ${zoneTag(zone, "en")} (${formatSlotPlainEn(start, end)} Korea time)`;
+}
+
+/**
+ * Admin: times from one "date, from, to, length, gap" entry (the interviews page, or "Add times" in the offer dialog),
+ * typed in `timeZone` (Korea time when left out) and stored as instants. Refused as a whole when any of them overlaps
+ * a time that exists. Returns the new times' ids, oldest first.
  */
 export async function createSlots(input: SlotPlan & { programId: string | null; meetingUrl: string | null; note: string | null; createdBy: string | null }, now = new Date()): Promise<{ ok: true; created: number; ids: string[] } | { ok: false; error: string }> {
   const built = buildSlots(input, now);
-  if ("error" in built) return { ok: false, error: PLAN_ERRORS[built.error] };
+  if ("error" in built) return { ok: false, error: planError(input, built.error) };
+  const zone = input.timeZone || KOREA_TIME_ZONE;
   const first = built.slots[0], last = built.slots[built.slots.length - 1];
   try {
     return await prisma.$transaction(async (tx) => {
@@ -319,7 +353,7 @@ export async function createSlots(input: SlotPlan & { programId: string | null; 
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('interview-slots'))`;
       const existing = await tx.interviewSlot.findMany({ where: { startsAt: { lt: last.endsAt }, endsAt: { gt: first.startsAt } }, select: { id: true, startsAt: true, endsAt: true } });
       const clash = findOverlap(built.slots, existing);
-      if (clash) return { ok: false as const, error: `${formatSlotEn(clash.candidate.startsAt, clash.candidate.endsAt)} overlaps an existing time (${formatSlotEn(clash.existing.startsAt, clash.existing.endsAt)}). Nothing was added.` };
+      if (clash) return { ok: false as const, error: `${adminSlotText(clash.candidate.startsAt, clash.candidate.endsAt, zone)} overlaps an existing time (${adminSlotText(clash.existing.startsAt, clash.existing.endsAt, zone)}). Nothing was added.` };
       const created = await tx.interviewSlot.createMany({ data: built.slots.map((slot) => ({ startsAt: slot.startsAt, endsAt: slot.endsAt, programId: input.programId, meetingUrl: input.meetingUrl, note: input.note, createdBy: input.createdBy })) });
       // No time overlapped the new ones (checked under the lock), so their start times find exactly them.
       const rows = await tx.interviewSlot.findMany({ where: { startsAt: { in: built.slots.map((slot) => slot.startsAt) } }, orderBy: { startsAt: "asc" }, select: { id: true } });

@@ -1,11 +1,28 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatKST } from "@/lib/formatKST";
-import { CheckCircle2, MessageSquare, Tag, Send, Bell, CalendarRange } from "lucide-react";
+import { CheckCircle2, MessageSquare, Tag, Send, Bell, CalendarRange, User as UserIcon, Inbox } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { updateLeadStatus, addLeadNote, scheduleNotification, scheduleGoogleMeeting, deleteNotification } from "@/app/actions/crm";
 
-export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hideInput?: boolean }) {
+// Tags that say where a timeline entry or a reminder is kept when it is not on this inquiry.
+const PERSON_TAG = "bg-blue-50 text-blue-700 border-blue-100";
+const INQUIRY_TAG = "bg-amber-50 text-amber-800 border-amber-100";
+const TAG = "rounded-full border px-2 py-0.5 text-[11px] font-bold";
+
+export default function LeadTimelineClient({ lead }: { lead: any }) {
+  const router = useRouter();
+  // After a note is posted the timeline moves to it: entries run oldest first, so the new one is at the bottom.
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const scrollAfterPost = useRef(false);
+  const historyCount = lead.history?.length ?? 0;
+  useEffect(() => {
+    if (!scrollAfterPost.current) return;
+    scrollAfterPost.current = false;
+    timelineRef.current?.scrollTo({ top: timelineRef.current.scrollHeight, behavior: "smooth" });
+  }, [historyCount]);
   const [status, setStatus] = useState(lead.status);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   
@@ -31,23 +48,34 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
   const handleStatusChange = async (newStatus: string) => {
     if (newStatus === status) return;
     setUpdatingStatus(true);
-    const res = await updateLeadStatus(lead.id, newStatus);
-    if (res.success) {
+    try {
+      const res = await updateLeadStatus(lead.id, newStatus);
+      if (!res.success) throw new Error(res.error);
       setStatus(newStatus);
+    } catch {
+      alert("The stage could not be changed. Please reload the page and try again.");
+    } finally {
+      setUpdatingStatus(false);
     }
-    setUpdatingStatus(false);
   };
 
   const handleAddNote = async () => {
     if (!noteContent.trim()) return;
     setSubmittingNote(true);
-    
-    const res = await addLeadNote(lead.id, noteContent);
-    if (res.success) {
+    // Set before the call: the refreshed timeline can arrive while the action is still being awaited.
+    scrollAfterPost.current = true;
+    try {
+      const res = await addLeadNote(lead.id, noteContent);
+      if (!res.success) throw new Error(res.error);
       setNoteContent("");
+      router.refresh();
+    } catch {
+      // The action throws when the session has ended or the inquiry is gone; the typed note stays in the box.
+      scrollAfterPost.current = false;
+      alert("The note could not be saved. Copy your text, then reload the page and try again.");
+    } finally {
+      setSubmittingNote(false);
     }
-    
-    setSubmittingNote(false);
   };
   
   const handleSetAlarm = async () => {
@@ -58,22 +86,29 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
     const parsedDate = new Date(alarmDate);
     const localDate = new Date(parsedDate.getTime() + parsedDate.getTimezoneOffset() * 60000);
     
-    const res = await scheduleNotification(lead.id, alarmMessage, localDate);
-    if (res.success) {
+    try {
+      const res = await scheduleNotification(lead.id, alarmMessage, localDate);
+      if (!res.success) throw new Error(res.error);
       setAlarmMessage("");
       setAlarmDate("");
       setActiveTab("note"); // Swap back to note tab
+      router.refresh();
+    } catch {
+      alert("The reminder could not be saved. Please reload the page and try again.");
+    } finally {
+      setSubmittingAlarm(false);
     }
-    
-    setSubmittingAlarm(false);
   };
 
-  const handleDeleteAlarm = async (id: string) => {
-    if (confirm("Are you sure you want to delete this scheduled alarm?")) {
-      const res = await deleteNotification(id);
-      if (res.success) {
-        // Assume UI will rehydrate since it uses server actions / server components wrapping it
-        // Or we could rely on the parent page revalidation
+  // A reminder shown here can be kept on the person record or on another inquiry of the same person.
+  const handleDeleteAlarm = async (id: string, keptOn: string | null) => {
+    if (confirm(keptOn ? `This reminder is kept on ${keptOn}. Delete it there?` : "Delete this reminder?")) {
+      try {
+        const res = await deleteNotification(id);
+        if (!res.success) throw new Error(res.error);
+        router.refresh();
+      } catch {
+        alert("The reminder could not be deleted. Please reload the page and try again.");
       }
     }
   };
@@ -86,15 +121,19 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
     const startDateTime = new Date(`${meetingDate}T${meetingTime}`);
     const duration = parseInt(meetingDuration, 10);
 
-    const res = await scheduleGoogleMeeting(lead.id, meetingTitle, startDateTime, duration, true);
-    
-    if (res.success) {
-      alert("Meeting scheduled successfully!");
-      setActiveTab("note");
-    } else {
-      alert(`Error creating meeting: ${res.error}`);
+    try {
+      const res = await scheduleGoogleMeeting(lead.id, meetingTitle, startDateTime, duration, true);
+      if (res.success) {
+        alert("Meeting scheduled successfully!");
+        setActiveTab("note");
+      } else {
+        alert(`Error creating meeting: ${res.error}`);
+      }
+    } catch {
+      alert("The meeting could not be created. Please reload the page and try again.");
+    } finally {
+      setSubmittingMeeting(false);
     }
-    setSubmittingMeeting(false);
   };
 
   const STATUS_OPTIONS = ["NEW", "CONTACTED", "MET", "WAITLISTED", "ENROLLED", "REJECTED"];
@@ -132,35 +171,41 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
       </div>
 
       {/* Timeline Scrollable Area */}
-      <div className="flex-1 overflow-y-auto p-6 bg-gray-50/30">
+      <div ref={timelineRef} className="flex-1 overflow-y-auto p-6 bg-gray-50/30">
         <div className="relative border-l-2 border-dashed border-gray-200 ml-4 space-y-8 pb-4">
           
           {/* Active Alarms Feed */}
           {(() => {
-            const startOfToday = new Date();
-            startOfToday.setHours(0, 0, 0, 0);
+            // Start of today in Korea, so the server (UTC) and the browser list the same reminders.
+            const DAY = 86400000, KST = 9 * 3600000;
+            const startOfToday = new Date(Math.floor((Date.now() + KST) / DAY) * DAY - KST);
             const activeAlarms = lead.notifications?.filter((n: any) => !n.isRead && new Date(n.dueDate) >= startOfToday) || [];
             
             if (activeAlarms.length === 0) return null;
             
             return (
              <div className="mb-6 space-y-3">
-               {activeAlarms.map((alarm: any) => (
+               {activeAlarms.map((alarm: any) => {
+                 const otherInquiry = alarm.leadId && alarm.leadId !== lead.id;
+                 const onPersonRecord = !alarm.leadId && alarm.userId;
+                 return (
                  <div key={alarm.id} className="relative pl-8 animate-in fly-in">
                    <span className="absolute -left-[17px] bg-rose-50 p-1.5 rounded-full border border-rose-200 z-10 shadow-sm">
                      <Bell className="w-4 h-4 text-rose-600 animate-pulse" />
                    </span>
                    <div className="flex flex-col bg-rose-50 border border-rose-200 p-4 rounded-xl shadow-sm">
-                     <div className="flex items-center justify-between">
+                     <div className="flex flex-wrap items-center justify-between gap-2">
                        <span className="text-sm font-bold text-rose-900 flex items-center">
                          <Bell className="w-3.5 h-3.5 mr-1.5 opacity-70" />
                          Scheduled Alarm: {formatKST(new Date(alarm.dueDate), 'PPP')}
                        </span>
-                       <div className="flex items-center gap-2">
+                       <div className="flex flex-wrap items-center justify-end gap-2">
+                         {otherInquiry && <Link href={`/dashboard/leads/${alarm.leadId}`} className={`${TAG} ${INQUIRY_TAG} max-w-[16rem] truncate hover:underline`}>Other inquiry{alarm.otherLeadName ? `: ${alarm.otherLeadName}` : ""} →</Link>}
+                         {onPersonRecord && <span className={`${TAG} ${PERSON_TAG}`}>Person record</span>}
                          <span className="text-xs font-bold text-rose-600 bg-white border border-rose-100 px-2.5 py-1 rounded-full shadow-sm">
                            Pending
                          </span>
-                         <button onClick={() => handleDeleteAlarm(alarm.id)} className="text-gray-400 hover:text-red-600 transition-colors bg-white p-1 rounded-md border border-rose-100 shadow-sm" title="Delete Alarm">
+                         <button onClick={() => handleDeleteAlarm(alarm.id, otherInquiry ? `another inquiry${alarm.otherLeadName ? ` (${alarm.otherLeadName})` : ""}` : onPersonRecord ? "the person record" : null)} className="text-gray-400 hover:text-red-600 transition-colors bg-white p-1 rounded-md border border-rose-100 shadow-sm" title="Delete reminder">
                            ✕
                          </button>
                        </div>
@@ -169,59 +214,71 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
                      <span className="text-xs text-rose-500 mt-3 font-semibold">Scheduled by {alarm.adminName}</span>
                    </div>
                  </div>
-               ))}
+                 );
+               })}
              </div>
             );
           })()}
           
-          {/* Lead Genesis — pinned at the TOP as the very first event */}
-          <div className="relative pl-8">
-            <span className="absolute -left-[17px] bg-white p-1 rounded-full border-2 border-gray-200 shadow-sm">
-              <CheckCircle2 className="w-4 h-4 text-gray-400" />
-            </span>
-            <div className="flex flex-col">
-              <span className="text-sm font-bold text-gray-900">Lead Genesis</span>
-              <span className="text-xs font-semibold text-gray-400 mt-1">{formatKST(new Date(lead.createdAt), 'PPpp')}</span>
-              <span className="text-sm font-bold text-gray-500 mt-2 bg-gray-100/80 self-start px-3 py-1.5 rounded-lg border border-gray-200">
-                Initial data generated.
-              </span>
-            </div>
-          </div>
-
-          {/* Dynamic Feed — oldest first going down (DB returns asc) */}
-          {lead.activities?.map((activity: any) => (
-            <div key={activity.id} className="relative pl-8 animate-in fade-in slide-in-from-bottom-2">
-              <span className={`absolute -left-[17px] bg-white p-1.5 rounded-full border-2 shadow-sm ${activity.action === "STATUS_CHANGE" ? 'border-purple-200' : 'border-blue-200'}`}>
-                {activity.action === "STATUS_CHANGE" ? (
+          {/* Feed, oldest first going down: this inquiry's entries, the person record's notes and the same person's other inquiries. */}
+          {lead.history?.map((activity: any) => {
+            // The arrival of this inquiry, in its place among older and newer entries.
+            if (activity.action === "RECEIVED") return (
+              <div key={activity.id} className="relative pl-8">
+                <span className="absolute -left-[17px] bg-white p-1 rounded-full border-2 border-gray-200 shadow-sm">
+                  <CheckCircle2 className="w-4 h-4 text-gray-400" />
+                </span>
+                <div className="flex flex-col">
+                  <span className="text-sm font-bold text-gray-900">This inquiry was added</span>
+                  <span className="text-xs font-semibold text-gray-400 mt-1">{formatKST(new Date(activity.createdAt), 'PPpp')}</span>
+                </div>
+              </div>
+            );
+            const fromPerson = activity.origin === "person";
+            const fromInquiry = activity.origin === "otherLead";
+            const isInquiry = activity.action === "INQUIRY";
+            // The short purple pill is for an inquiry's stage changes; the person record's are long application logs.
+            const isStatus = activity.action === "STATUS_CHANGE" && !fromPerson;
+            const when = activity.otherLeadWhen === "earlier" ? "Earlier inquiry" : "Later inquiry";
+            return (
+            <div key={activity.id} className={`relative pl-8 animate-in fade-in slide-in-from-bottom-2 ${fromPerson || fromInquiry ? "opacity-90" : ""}`}>
+              <span className={`absolute -left-[17px] bg-white p-1.5 rounded-full border-2 shadow-sm ${isStatus ? 'border-purple-200' : fromPerson ? 'border-blue-300' : fromInquiry ? 'border-amber-200' : 'border-blue-200'}`}>
+                {isStatus ? (
                   <Tag className="w-4 h-4 text-purple-500" />
+                ) : isInquiry ? (
+                  <Inbox className="w-4 h-4 text-amber-600" />
+                ) : fromPerson ? (
+                  <UserIcon className="w-4 h-4 text-blue-600" />
                 ) : (
                   <MessageSquare className="w-4 h-4 text-blue-500" />
                 )}
               </span>
-              <div className="flex flex-col">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-gray-900">{activity.adminName}</span>
+              <div className="flex min-w-0 flex-col">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-gray-900">{isInquiry ? `Inquiry from ${activity.adminName}` : activity.adminName}</span>
                   <span className="text-xs font-semibold text-gray-400">• {formatKST(new Date(activity.createdAt), 'PPpp')}</span>
+                  {fromPerson && <span className={`${TAG} ${PERSON_TAG}`}>Person record</span>}
+                  {fromInquiry && <Link href={`/dashboard/leads/${activity.otherLeadId}`} className={`${TAG} ${INQUIRY_TAG} max-w-[18rem] truncate hover:underline`}>{isInquiry ? when : `${when}: ${activity.otherLeadName}`} →</Link>}
                 </div>
                 
-                {activity.action === "STATUS_CHANGE" ? (
+                {isStatus ? (
                   <div className="mt-2 flex items-center text-sm font-bold text-purple-800 bg-purple-50 px-3 py-2 rounded-lg border border-purple-100 self-start shadow-sm">
                     {activity.content}
                   </div>
                 ) : (
-                  <div className="mt-2 text-sm text-gray-700 bg-white p-4 rounded-xl shadow-sm border border-gray-200 leading-relaxed font-medium">
-                    {activity.content}
+                  <div className={`mt-2 text-sm text-gray-700 p-4 rounded-xl shadow-sm border leading-relaxed font-medium whitespace-pre-wrap break-words ${isInquiry ? 'bg-amber-50/60 border-amber-100' : 'bg-white border-gray-200'}`}>
+                    {activity.content || "(no message)"}
                   </div>
                 )}
               </div>
             </div>
-          ))}
+            );
+          })}
 
         </div>
       </div>
 
-      {!hideInput && (
-        <div className="border-t border-gray-200 bg-gray-50/50">
+      <div className="border-t border-gray-200 bg-gray-50/50">
           <div className="flex border-b border-gray-200 px-4 pt-2 gap-2">
            <button 
              onClick={() => setActiveTab("note")}
@@ -352,7 +409,6 @@ export default function LeadTimelineClient({ lead, hideInput }: { lead: any, hid
           )}
         </div>
       </div>
-      )}
 
     </div>
   );

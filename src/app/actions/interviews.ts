@@ -8,6 +8,7 @@ import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
 import { allowRequest } from "@/lib/request-limit";
 import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl, validTimeZone } from "@/lib/interview-slots";
+import { KOREA_TIME_ZONE, isSupportedTimeZone } from "@/lib/time-zones";
 import { bookSlot, cancelBookingByAdmin, cancelBookingByToken, createSlots, deleteOpenSlot, validSlotId, type BookingCode, type CancelCode, type CancelEmail } from "@/lib/interviews";
 import { INTERVIEW_COOKIE, pickInviteToken, readInviteTokens, validInviteRef } from "@/lib/interview-link";
 
@@ -25,19 +26,24 @@ function refreshInterviewViews() {
   revalidatePath("/dashboard/applications-admin");
 }
 
-/** Adds interview times from "date, from, to, length, gap" (Korea time). Overlapping times are refused as a whole. */
+/**
+ * Adds interview times from "date, from, to, length, gap", typed in the form's time zone (`timeZone`, any IANA zone;
+ * Korea time when the field is missing). Stored as instants. Overlapping times are refused as a whole.
+ */
 export async function createInterviewSlots(_previous: SlotFormState, form: FormData): Promise<SlotFormState> {
   let adminId: string;
   try { adminId = (await requireAdmin()).id; } catch { return { error: "Administrator access required." }; }
   const length = Number(field(form, "length")), gap = Number(field(form, "gap"));
   if (!(SLOT_LENGTHS as readonly number[]).includes(length)) return { error: "Choose an interview length." };
   if (!(SLOT_GAPS as readonly number[]).includes(gap)) return { error: "Choose a gap between interviews." };
+  const timeZone = field(form, "timeZone") || KOREA_TIME_ZONE;
+  if (!isSupportedTimeZone(timeZone)) return { error: "Choose a valid time zone." };
   const programId = field(form, "programId") || null;
   if (programId && !(await prisma.program.findUnique({ where: { id: programId }, select: { id: true } }))) return { error: "That program no longer exists." };
   const meeting = checkMeetingUrl(field(form, "meetingUrl"));
   if (!meeting.ok) return { error: meeting.error };
   const note = field(form, "note").slice(0, 500) || null;
-  const result = await createSlots({ date: field(form, "date"), from: field(form, "from"), to: field(form, "to"), length, gap, programId, meetingUrl: meeting.url, note, createdBy: adminId });
+  const result = await createSlots({ date: field(form, "date"), from: field(form, "from"), to: field(form, "to"), length, gap, timeZone, programId, meetingUrl: meeting.url, note, createdBy: adminId });
   if (!result.ok) return { error: result.error };
   refreshInterviewViews();
   return { ok: true, created: result.created };
@@ -97,7 +103,10 @@ async function tokenFor(ref: unknown): Promise<string | null> {
 
 export type BookTimeResult = { ok: true; changed: boolean; slot: { id: string; startsAt: string; endsAt: string; meetingLink: string | null } } | { ok: false; code: BookingCode | "rate" };
 
-/** Books or moves the interview. `timeZone` is the browser's zone, used only for the "your time" lines of the emails. */
+/**
+ * Books or moves the interview. `timeZone` is the zone the applicant chose to see the times in (their device's by
+ * default), kept as InterviewSlot.bookedTimeZone for the "your time" lines of the emails; anything else is ignored.
+ */
 export async function bookInterviewTime(ref: string, slotId: string, timeZone?: string | null): Promise<BookTimeResult> {
   const token = await tokenFor(ref);
   if (!token) return { ok: false, code: "invalidLink" };
