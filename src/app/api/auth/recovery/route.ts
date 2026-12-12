@@ -5,6 +5,7 @@ import { Resend } from 'resend';
 import { prisma } from '@/lib/prisma';
 import { allowRequest } from '@/lib/request-limit';
 import { validNewPassword } from '@/lib/password-policy';
+import { mailSettings } from '@/lib/mail-settings';
 import { z } from 'zod';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 // Every response carries a stable `code` next to the English text so the client can show it in the visitor's language
@@ -38,7 +39,10 @@ export async function POST(request: Request) {
       await prisma.verificationToken.create({ data: { identifier: user.id, token: `reset:${digest(raw)}`, expires: new Date(Date.now() + 30 * 60 * 1000) } });
       const url = new URL('/auth/recovery', process.env.NEXTAUTH_URL);
       url.searchParams.set('token', raw);
-      const response = await new Resend(process.env.RESEND_API_KEY).emails.send({ from: process.env.AUTH_EMAIL_FROM, to: parsed.data, subject: 'Reset your CRI password', text: `A password reset was requested for your CRI account. This link expires in 30 minutes and can be used once:\n\n${url}\n\nIf you did not request this, you can ignore this email. Never share this link or your password.` });
+      // Replies go to the admissions inbox, as for every other mail to a family: the sender's own domain may have no
+      // mailbox at all. An inbox setting that is not an address is left out, so it can never stop a reset email.
+      const mail = mailSettings();
+      const response = await new Resend(process.env.RESEND_API_KEY).emails.send({ from: mail.from ?? process.env.AUTH_EMAIL_FROM, to: parsed.data, ...(mail.inboxValid ? { replyTo: mail.inbox } : {}), subject: 'Reset your CRI password', text: `A password reset was requested for your CRI account. This link expires in 30 minutes and can be used once:\n\n${url}\n\nIf you did not request this, you can ignore this email. Never share this link or your password.` });
       if (response.error) console.error('Password recovery email could not be delivered');
     }
     return NextResponse.json(sent);

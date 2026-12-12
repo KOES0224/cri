@@ -7,6 +7,9 @@ import { MessageSquare, Map, Send, Trash2, XSquare } from "lucide-react";
 import StudentAccountControl from "./StudentAccountControl";
 import InterviewCell, { type InterviewNote } from "./InterviewCell";
 import OfferTimesDialog, { type OfferAction, type OfferResult } from "./OfferTimesDialog";
+import AcceptanceDialog from "./AcceptanceDialog";
+import OfferCell from "./OfferCell";
+import type { OfferCellData } from "@/lib/admission-offer-view";
 import { updateApplicationStepStatus, setApplicationStep, addUserComment, deleteApplication, getInterviewLink, passScreeningAndSendInvite, sendInterviewLink } from "@/app/actions/adminApplications";
 import { sendMessage } from "@/app/actions/messages";
 import { PIPELINE_STEPS, STEP_META, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
@@ -33,6 +36,8 @@ export type AdminApplicationRow = {
    * how many times the link offers; offeredOpen: how many of them the applicant can still book now.
    */
   interview: { inviteUrl: string | null; inviteSentAt: string | null; slot: { startsAt: string; endsAt: string; meetingLink: string | null } | null; offered: number; offeredOpen: number };
+  /** Scholarship and acceptance letter (src/lib/admission-offers.ts). */
+  offer: OfferCellData;
 };
 
 // Variants of the shared classes (replacing a class, never stacking two values of one property).
@@ -41,6 +46,7 @@ const actionsCell = ui.td.replace("px-4", "px-2");
 const smallSelect = ui.select.replace("text-sm", "text-xs");
 
 const ENROLL_CONFIRM = "Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.";
+const ENROLL_NO_LETTER = " No acceptance letter is emailed on this step: use “Letter & scholarship” on the row afterwards if the family should get one.";
 
 const timesText = (n: number) => `${n} time${n === 1 ? "" : "s"}`;
 const leftOut = (n: number) => (n > 0 ? ` ${n} chosen time${n === 1 ? " was" : "s were"} no longer open and left out.` : "");
@@ -73,6 +79,9 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
   // The "Interview times" dialog (src/app/dashboard/applications-admin/OfferTimesDialog.tsx), held here rather than in
   // the row: moving an Applied row to Passed screening refreshes the list, and the row may leave the current tab.
   const [offer, setOffer] = useState<{ app: AdminApplicationRow; step: PipelineStep } | null>(null);
+  // The "Acceptance letter" dialog (AcceptanceDialog.tsx), held here for the same reason: choosing Passed interview
+  // in the Step select opens it instead of saving, and so do the row's letter buttons. Nothing is emailed without it.
+  const [accept, setAccept] = useState<AdminApplicationRow | null>(null);
   // `timeZone`: the zone the dialog shows; an emailed link lists the times in it as well as in Korea time.
   const submitOffer = async (action: OfferAction, slotIds: string[], timeZone: string): Promise<OfferResult> => {
     if (!offer) return { ok: false, error: "Close this window and try again." };
@@ -121,27 +130,51 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
     if (savingIds.current.has(app.id)) return;
     const current = stepOf(app.status, app.stage);
     if (next === current) return;
+    // Passing the first review always goes through the "Interview times" dialog, so the invitation is not forgotten
+    // (it can still be skipped there: "Move without a link").
+    if (current === "APPLIED" && next === "SCREENED") { setOffer({ app, step: "APPLIED" }); return; }
     let confirmed = false;
     if (next === "ENROLLED") {
-      if (!window.confirm(ENROLL_CONFIRM)) return;
+      if (!window.confirm(ENROLL_CONFIRM + (current === "OFFERED" || app.offer.letterSentAt ? "" : ENROLL_NO_LETTER))) return;
       confirmed = true;
     }
     // Any move away from Passed screening releases a booked time that has not started (src/lib/interview-rules.ts).
     const booked = app.interview.slot && new Date(app.interview.slot.startsAt).getTime() > Date.now();
     if (booked && next !== "SCREENED") {
-      if (!window.confirm(`${app.studentName || app.user.name || "This applicant"} has an interview booked for ${formatKST(app.interview.slot!.startsAt, "MMM d, HH:mm")} KST. Moving to ${STEP_META[next].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
+      if (!window.confirm(`${app.studentName || app.user.name || "This applicant"} has an interview booked for ${formatKST(app.interview.slot!.startsAt, "MMM d, HH:mm")} KST. Moving to ${STEP_META[next].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about the freed time. Continue?`)) return;
     }
+    // Accepting is done in the "Acceptance letter" dialog: scholarship, preview, then the letter (or no email).
+    // (An enrolled student cannot go back to Passed interview: that choice goes to the server, which says why.)
+    if (next === "OFFERED" && current !== "ENROLLED") { setAccept(app); return; }
     markSaving(app.id, true);
     patchRow(app.id, stepFields(next));
     try {
-      const result = await setApplicationStep(app.id, next, app.updatedAt, confirmed);
+      let result = await setApplicationStep(app.id, next, app.updatedAt, confirmed);
+      // The server found an emailed acceptance letter (also when this list did not know of one): ask, then repeat.
+      if (!result.success && "letterEmailed" in result && result.letterEmailed) {
+        if (!window.confirm(`${result.error}\n\nThe letter stays on record; the family is not told by this change. Move to ${STEP_META[next].label}?`)) throw new Error("");
+        result = await setApplicationStep(app.id, next, app.updatedAt, confirmed, true);
+      }
       if (!result.success) throw new Error(result.error);
       patchRow(app.id, { status: result.status, stage: result.stage, updatedAt: result.updatedAt });
       router.refresh();
     } catch (error) {
       patchRow(app.id, { status: app.status, stage: app.stage, updatedAt: app.updatedAt });
-      alert(error instanceof Error ? error.message : "Could not save. Please retry.");
+      const text = error instanceof Error ? error.message : "Could not save. Please retry.";
+      if (text) alert(text);
     } finally { markSaving(app.id, false); }
+  };
+
+  /** The times dialog's "Move without a link", for an Applied row whose Step select chose Passed screening. */
+  const skipOffer = async (): Promise<OfferResult> => {
+    if (!offer) return { ok: false, error: "Close this window and try again." };
+    const { app } = offer;
+    const result = await setApplicationStep(app.id, "SCREENED", app.updatedAt);
+    if (!result.success) return { ok: false, error: result.error };
+    patchRow(app.id, { status: result.status, stage: result.stage, updatedAt: result.updatedAt });
+    router.refresh();
+    addNotice({ text: `${app.studentName || app.user.name || app.user.email}: moved to Passed screening without an interview link (nothing emailed).`, ok: true });
+    return { ok: true };
   };
 
   const handleTimelineChange = async (stepId: string, newStatus: string) => {
@@ -194,7 +227,7 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
               <th className={ui.th}>Applicant</th>
               <th className={ui.th}>Program</th>
               <th className={ui.th}>Step</th>
-              <th className={ui.th}>Interview</th>
+              <th className={ui.th}>Interview &amp; letter</th>
               <th className={`${ui.th} text-right`}>Actions</th>
             </tr>
           </thead>
@@ -232,7 +265,7 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
                     </div>
                   </td>
                   <td className={ui.td}>
-                    <label htmlFor={`step-${app.id}`} className="sr-only">Step for {app.user.name || app.user.email}</label>
+                    <label htmlFor={`step-${app.id}`} className="sr-only">Step for {app.studentName || app.user.name || app.user.email}</label>
                     <select id={`step-${app.id}`} disabled={busy} value={step} onChange={e => void handleStepChange(app, e.target.value as PipelineStep)} className={`w-36 rounded-lg border border-transparent px-2.5 py-1.5 text-xs font-semibold hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:opacity-60 ${tone[STEP_META[step].tone]}`}>
                       {PIPELINE_STEPS.map(s => <option key={s} value={s}>{STEP_META[s].label}</option>)}
                     </select>
@@ -240,6 +273,7 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
                   </td>
                   <td className={ui.td}>
                     <InterviewCell app={app} step={step} disabled={busy} onChanged={patch => { patchRow(app.id, patch); router.refresh(); }} onNotice={addNotice} onOfferTimes={() => setOffer({ app, step })} />
+                    <OfferCell offer={app.offer} step={step} disabled={busy} onOpen={() => setAccept(app)} />
                   </td>
                   <td className={actionsCell}>
                     <div className="ml-auto grid w-fit grid-cols-2 gap-0.5">
@@ -263,7 +297,21 @@ export default function ApplicationsTable({ initialApplications }: { initialAppl
           studentName={offer.app.studentName || offer.app.user.name || offer.app.user.email}
           movesStep={offer.step === "APPLIED"}
           onSubmit={submitOffer}
+          onSkip={offer.step === "APPLIED" ? skipOffer : undefined}
           onClose={() => setOffer(null)}
+        />
+      )}
+
+      {accept && (
+        <AcceptanceDialog
+          key={accept.id}
+          applicationId={accept.id}
+          studentName={accept.studentName || accept.user.name || accept.user.email}
+          rowUpdatedAt={accept.updatedAt}
+          rowAccepted={["OFFERED", "ENROLLED"].includes(stepOf(accept.status, accept.stage))}
+          onChanged={change => { patchRow(accept.id, { ...(change.status ? { status: change.status } : {}), ...(change.stage ? { stage: change.stage } : {}), ...(change.updatedAt ? { updatedAt: change.updatedAt } : {}), ...(change.offer ? { offer: change.offer } : {}) }); router.refresh(); }}
+          onNotice={addNotice}
+          onClose={() => setAccept(null)}
         />
       )}
 

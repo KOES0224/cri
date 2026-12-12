@@ -1,10 +1,13 @@
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/admin";
-import { interviewInfoFor } from "@/lib/interviews";
+import { interviewInfoFor, studentNameOf } from "@/lib/interviews";
+import { offerSummariesFor } from "@/lib/admission-offers";
+import { offerCellData, type OfferCellData } from "@/lib/admission-offer-view";
 
 /**
  * One application as the full-screen admin sheet shows it: pipeline fields plus the parsed form. The sheet shows
- * status + stage as one step (stepOf in src/lib/application-pipeline.ts) and saves steps through setApplicationStep.
+ * status + stage as one step (stepOf in src/lib/application-pipeline.ts) and saves steps through setApplicationStep,
+ * except Passed interview: that move is made in the "Acceptance letter" dialog (src/app/actions/admissionOffers.ts).
  */
 export type SheetRow = {
   id: string;
@@ -19,6 +22,8 @@ export type SheetRow = {
   interviewComments: string | null;
   generalComments: string | null;
   user: { id: string; name: string | null; email: string; studentCode: string | null };
+  /** The student's name as typed in the form ("" when it has none): the account may be a parent's or an agency's. */
+  studentName: string;
   program: { id: string; title: string; category: string };
   form: Record<string, unknown>;
   /**
@@ -27,6 +32,8 @@ export type SheetRow = {
    * times the link offers, `offeredOpen`: how many of them the applicant can still book.
    */
   interview: { slot: { startsAt: string; endsAt: string } | null; link: "emailed" | "made" | null; linkSentAt: string | null; offered: number; offeredOpen: number };
+  /** Scholarship and acceptance letter (src/lib/admission-offers.ts); `available: false` when they could not be read. */
+  offer: OfferCellData;
 };
 
 /**
@@ -48,7 +55,10 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
     }),
     prisma.program.findMany({ where: { isPublished: true }, orderBy: { title: "asc" }, select: { title: true } }),
   ]);
-  const interviews = await interviewInfoFor(applications.map((a) => a.id));
+  const ids = applications.map((a) => a.id);
+  const interviews = await interviewInfoFor(ids);
+  // Fail-soft like the interview details: when the offer tables cannot be read, every row says "unavailable".
+  const offers = await offerSummariesFor(ids);
   const rows: SheetRow[] = applications.map((a) => {
     let form: Record<string, unknown> = {};
     try { const parsed = JSON.parse(a.content || "{}"); if (parsed && typeof parsed === "object") form = parsed; } catch {}
@@ -64,6 +74,7 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
       interviewComments: a.interviewComments,
       generalComments: a.generalComments,
       user: a.user,
+      studentName: studentNameOf({ accountName: null, form }),
       program: a.program,
       form,
       interview: (() => {
@@ -76,6 +87,7 @@ export async function getApplicationsSheetData(): Promise<{ rows: SheetRow[]; pr
           offeredOpen: info?.invite?.offeredOpen ?? 0,
         };
       })(),
+      offer: offerCellData(offers.available, offers.byId.get(a.id)),
     };
   });
   const titles = new Set(programs.map((p) => p.title));

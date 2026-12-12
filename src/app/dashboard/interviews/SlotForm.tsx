@@ -4,6 +4,7 @@ import { startTransition, useActionState, useMemo, useState } from "react";
 import { CalendarPlus } from "lucide-react";
 import { createInterviewSlots, type SlotFormState } from "@/app/actions/interviews";
 import { SLOT_GAPS, SLOT_LENGTHS, buildSlots, windowEnd, type SlotPlanError } from "@/lib/interview-slots";
+import { emptyLinkOutcome, type DefaultMeetingState } from "@/lib/interview-meeting";
 import { dateKeyIn, isKoreaTimeZone, tomorrowIn, zoneName, zonedToUtc, type LabelAt } from "@/lib/time-zones";
 import { ui } from "../_components/admin-ui";
 import { ZoneSelect, adminZoneName, clockList, dayOfDateKey, koreaTimesLine, useAdminInterviewZone } from "./TimeZoneControls";
@@ -38,8 +39,11 @@ export function previewInstants(preview: ReturnType<typeof buildSlots>, date: st
  * tab and shared with the lists on the page) → interview times, with a live preview of what will be created and, for
  * another zone, of the same times in Korea time. The date starts as tomorrow in that zone and follows it until the
  * admin picks one. A "to" earlier than "from" ends the next day (at most 12 hours).
+ * `google` and `defaultLink` come from the page (the server knows them): the fixed-link field says what a booking gets
+ * when it is left empty (the default interview link, a Google Meet room, or no link), and with a default link set the
+ * gap starts at 10 minutes, because every interview is then in the same room and families are told to join early.
  */
-export default function SlotForm({ programs }: { programs: Array<{ id: string; title: string }> }) {
+export default function SlotForm({ programs, google, defaultLink }: { programs: Array<{ id: string; title: string }>; google: boolean; defaultLink: DefaultMeetingState }) {
   const [state, action, pending] = useActionState<SlotFormState, FormData>(createInterviewSlots, {});
   const { zone, device, setZone } = useAdminInterviewZone();
   const [now] = useState(() => new Date());
@@ -48,7 +52,9 @@ export default function SlotForm({ programs }: { programs: Array<{ id: string; t
   const [from, setFrom] = useState("10:00");
   const [to, setTo] = useState("12:00");
   const [length, setLength] = useState(30);
-  const [gap, setGap] = useState(0);
+  const [gap, setGap] = useState(defaultLink.set ? 10 : 0);
+  const emptyLink = emptyLinkOutcome(defaultLink, google);
+  const noLinkAtAll = !defaultLink.set && !google;
   const preview = useMemo(() => buildSlots({ date, from, to, length, gap, timeZone: zone }), [date, from, to, length, gap, zone]);
   const labelAt = useMemo<LabelAt>(() => previewInstants(preview, date, zone, now), [preview, date, zone, now]);
   const name = adminZoneName(zone);
@@ -71,7 +77,11 @@ export default function SlotForm({ programs }: { programs: Array<{ id: string; t
       <div><label htmlFor="slot-length" className={ui.label}>Interview length</label><select id="slot-length" name="length" value={length} onChange={e => setLength(Number(e.target.value))} className={`${ui.select} w-full`}>{SLOT_LENGTHS.map(n => <option key={n} value={n}>{n} minutes</option>)}</select></div>
       <div><label htmlFor="slot-gap" className={ui.label}>Gap between</label><select id="slot-gap" name="gap" value={gap} onChange={e => setGap(Number(e.target.value))} className={`${ui.select} w-full`}>{SLOT_GAPS.map(n => <option key={n} value={n}>{n === 0 ? "No gap" : `${n} minutes`}</option>)}</select></div>
       <div className="col-span-2"><label htmlFor="slot-program" className={ui.label}>Program (optional)</label><select id="slot-program" name="programId" defaultValue="" className={`${ui.select} w-full`}><option value="">Any program</option>{programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</select></div>
-      <div className="col-span-2"><label htmlFor="slot-link" className={ui.label}>Fixed meeting link (optional)</label><input id="slot-link" name="meetingUrl" type="url" inputMode="url" placeholder="https://… (leave empty for Google Meet)" className={ui.input} /></div>
+      <div className="col-span-2">
+        <label htmlFor="slot-link" className={ui.label}>Fixed meeting link (optional)</label>
+        <input id="slot-link" name="meetingUrl" type="url" inputMode="url" placeholder={noLinkAtAll ? "https://… (Zoom or another meeting link)" : `https://… (leave empty for ${emptyLink})`} aria-describedby="slot-link-help" className={ui.input} />
+        <p id="slot-link-help" className={`mt-1 text-[11px] ${noLinkAtAll ? "text-amber-700" : "text-slate-400"}`}>{noLinkAtAll ? "Left empty, a booking on these times gets no link. Give a fixed meeting link here, or send one to the applicant yourself." : `Left empty, a booking on these times gets ${emptyLink}.`}</p>
+      </div>
       <div className="col-span-2"><label htmlFor="slot-note" className={ui.label}>Note for admissions (optional)</label><input id="slot-note" name="note" maxLength={500} placeholder="e.g. interviewer, room" className={ui.input} /></div>
     </div>
     <div className="text-xs text-slate-500" aria-live="polite">

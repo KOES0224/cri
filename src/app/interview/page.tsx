@@ -8,6 +8,9 @@ import { stepOf } from "@/lib/application-pipeline";
 import { applicantCanChange, canRebookAfterCancel } from "@/lib/interview-slots";
 import { INTERVIEW_COOKIE, inviteRef, pickInviteToken, readInviteTokens } from "@/lib/interview-link";
 import { activeInvite, loadInterviewApplication, openSlotsFor } from "@/lib/interviews";
+import { defaultMeeting, effectiveMeetingLink, offerMedium } from "@/lib/interview-meeting";
+import { courseLabel, letterName } from "@/lib/admission-offer";
+import { programFacts } from "@/lib/program-policy";
 import InterviewPicker from "./InterviewPicker";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +29,10 @@ type StateKey = "invalid" | "missing" | "replaced" | "interviewed" | "decided" |
  * calendar", "Change time" (to another offered time, until 6 hours before) and cancel. When none of the offered times
  * is open any more, it says admissions will send new ones; cancelling when nothing could be booked again (no other
  * open time, and the booked one within 12 hours) says so before and after. Rules: src/lib/interviews.ts.
+ * The intro says "Zoom" only when every time that can be booked here will be held on Zoom (and the booked one is),
+ * decided on the server: the page gets that one flag, never the meeting link of a time that is not booked. The link
+ * of the booked time is its own fixed link, else the one stored for the booking, else the default interview link
+ * (src/lib/interview-meeting.ts).
  */
 export default async function InterviewPage({ searchParams }: { searchParams: Promise<{ v?: string | string[]; link?: string | string[] }> }) {
   const query = await searchParams;
@@ -70,17 +77,26 @@ export default async function InterviewPage({ searchParams }: { searchParams: Pr
   ]);
   // The cron moves the step a few minutes after the end; until then the page already says it is over.
   if (held && held.endsAt.getTime() <= now.getTime()) return state("interviewed");
-  const firstName = (typeof app.form.studentFirstName === "string" ? app.form.studentFirstName.trim() : "") || (app.accountName?.trim().split(/\s+/)[0] ?? "");
+  // The given name from the form when it reads as a name (the rule of the emails: letterName); the account's name stands
+  // in only on a student's own account, so a parent or an agency is never greeted as the student.
+  const firstName = letterName({ first: app.form.studentFirstName, last: "", fallback: app.accountRole === "STUDENT" ? app.accountName?.trim().split(/\s+/)[0] : null }).name;
+  // Like the invitation email: the course with the CRI program it belongs to, never the bare title ("Oxford Psychology"
+  // alone reads as the university's own admission).
+  const facts = programFacts({ category: app.programCategory });
+  const course = courseLabel({ title: app.programTitle, programName: facts.kind === "other" ? null : facts.name })[locale === "ko" ? "ko" : "en"];
   const others = open.filter(slot => slot.id !== held?.id);
+  const fallback = defaultMeeting().url;
+  const zoom = offerMedium(others, held, fallback) === "zoom";
 
   return shell(
     <InterviewPicker
       inviteRef={inviteRef(token)}
       locale={locale}
       firstName={firstName}
-      programTitle={app.programTitle}
-      booking={held ? { id: held.id, startsAt: held.startsAt.toISOString(), endsAt: held.endsAt.toISOString(), meetingLink: held.meetingUrl || held.meetLink || null, changeable: applicantCanChange(held.startsAt, now), rebookable: canRebookAfterCancel({ otherOpenTimes: others.length, booked: held, offeredIds: invite.slotIds, now }) } : null}
+      course={course}
+      booking={held ? { id: held.id, startsAt: held.startsAt.toISOString(), endsAt: held.endsAt.toISOString(), meetingLink: effectiveMeetingLink(held, fallback), changeable: applicantCanChange(held.startsAt, now), rebookable: canRebookAfterCancel({ otherOpenTimes: others.length, booked: held, offeredIds: invite.slotIds, now }) } : null}
       slots={others.map(slot => ({ id: slot.id, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString() }))}
+      zoom={zoom}
     />,
   );
 }

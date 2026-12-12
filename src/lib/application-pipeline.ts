@@ -113,7 +113,7 @@ export const APPLICANT_STEP_TEXT: Record<PipelineStep, { badge: string; tone: "o
   APPLIED: { badge: "Under review", tone: "orange", detail: "Admissions is reviewing your application." },
   SCREENED: { badge: "Interview stage", tone: "blue", detail: "Your application passed the first review. The next step is a short online interview." },
   INTERVIEWED: { badge: "Interview completed", tone: "violet", detail: "Interview completed — we will let you know the result." },
-  OFFERED: { badge: "Accepted · registration pending", tone: "green", detail: "You have been accepted. Complete the tuition and registration arrangements provided by admissions to confirm your place." },
+  OFFERED: { badge: "Accepted · registration pending", tone: "green", detail: "You have been accepted. Admissions will send the registration details; your place is confirmed once registration is complete." },
   ENROLLED: { badge: "Registered", tone: "green", detail: "Your place is confirmed." },
   NOT_ACCEPTED: { badge: "Declined", tone: "red", detail: "Thank you for applying. We are unable to offer a place this time." },
 };

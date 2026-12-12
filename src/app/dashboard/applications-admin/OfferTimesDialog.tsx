@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarPlus, Check, Copy, Loader2, Mail, Users, X } from "lucide-react";
 import { addInterviewTimes, getInterviewOffer, type InterviewOfferData } from "@/app/actions/adminApplications";
 import { MAX_OFFERED_TIMES, SLOT_GAPS, SLOT_LENGTHS, buildSlots } from "@/lib/interview-slots";
+import { emptyLinkOutcome, mediumNotice, type MeetingKind } from "@/lib/interview-meeting";
 import { KOREA_TIME_ZONE, clocksChangeOver, dateKeyIn, formatDayIn, isKoreaTimeZone, tomorrowIn, zoneName, zoneShort, zonedParts } from "@/lib/time-zones";
 import { useDeviceTimeZone } from "@/lib/time-zone-preference";
 import { formatKST } from "@/lib/formatKST";
@@ -21,6 +22,8 @@ export type OfferResult = { ok: true; url?: string | null; offered?: number } | 
 type Time = InterviewOfferData["times"][number];
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** The tag on a listed time that will not be on Zoom, so the amber line's "N of the ticked times" can be found. */
+const NOT_ZOOM_TAG: Record<Exclude<MeetingKind, "zoom">, string> = { fixed: "Other link", default: "Default link, not Zoom", kept: "Keeps Google Meet", meet: "Google Meet", none: "No link" };
 const others = (time: Time) => time.alsoOfferedTo.map(entry => `${entry.name}${entry.booked ? " (booked another time)" : ""}`).join(", ");
 
 /**
@@ -32,10 +35,19 @@ const others = (time: Time) => time.alsoOfferedTo.map(entry => `${entry.name}${e
  * says so (the first to book takes it). The zone is this dialog's own: it opens in Korea time every time, so a zone
  * picked for one applicant never reaches another one's email, and one other than Korea's is called out in amber.
  * "Add times" creates pool times in that zone with the interviews page's rules (and, like it, an optional fixed
- * meeting link: prefilled with the last one used when Google Calendar is not connected, since bookings then get no
- * Meet link) and ticks them. The zone goes to `onSubmit`: an emailed link lists each time in Korea time and, for
- * another zone, in that zone too. A changed link starts from its offered times that are still open; a new one starts
- * with nothing ticked. Nothing is sent without at least one time (the server checks it too).
+ * meeting link; the help under the field says what an empty one uses: the default interview link, a Google Meet room
+ * or nothing. Only in the last case, when a booking would get no link at all, is it prefilled with the fixed link
+ * used last) and ticks them. With a default link set, the gap starts at 10 minutes: every interview is then in the
+ * same room and families are told to join a few minutes early. The zone goes to `onSubmit`: an emailed link lists
+ * each time in Korea time and, for another zone, in that zone too. A changed link starts from its offered times that
+ * are still open; a new one starts with nothing ticked. Nothing is sent without at least one time (the server checks
+ * it too).
+ * Above the Email button one line says what the email will tell the family about the medium, computed from the
+ * ticked times the way the server decides it (src/lib/interview-meeting.ts): "interview on Zoom" only when every
+ * ticked time gets a Zoom link, otherwise, in amber, "online interview" with how many times have no Zoom link and
+ * why; while some listed times are on Zoom and others are not, each of the others carries a small tag saying what it
+ * gets instead. The footer names the inbox replies go to, and a help line says how to bring a family that answered
+ * "no time works" back into the flow: add the agreed time, tick only it, email it.
  */
 export default function OfferTimesDialog({ applicationId, studentName, movesStep, onSubmit, onSkip, onClose }: {
   applicationId: string;
@@ -94,8 +106,11 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
       setData(result.offer);
       setSelected(new Set(result.offer.offeredIds));
       if (!result.offer.times.length) setAddOpen(true);
-      // Without Google, a booking only gets a meeting link from its time: start from the fixed link used last.
-      if (!result.offer.google && result.offer.lastMeetingUrl) setMeetingUrl(result.offer.lastMeetingUrl);
+      // Without a default link and without Google, a booking only gets a meeting link from its time: start from the
+      // fixed link used last.
+      if (!result.offer.defaultLink.set && !result.offer.google && result.offer.lastMeetingUrl) setMeetingUrl(result.offer.lastMeetingUrl);
+      // One shared room for every interview: leave room between them (the form's own start is no gap).
+      if (result.offer.defaultLink.set) setGap(10);
     }).catch(() => { if (live) setLoadError("The interview times could not be loaded."); });
     return () => { live = false; };
   }, [applicationId]);
@@ -131,6 +146,13 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
   const chosen = useMemo(() => (data?.times ?? []).filter(time => selected.has(time.id)).map(time => time.id), [data, selected]);
   const tooMany = chosen.length > MAX_OFFERED_TIMES;
   const name = data?.studentName || studentName;
+  // What the email will say about the medium (the server decides the same way when it sends: offerMedium).
+  const medium = useMemo(() => (data ? mediumNotice(data.times.filter(time => selected.has(time.id)).map(time => time.meeting), { bookingNotZoom: Boolean(data.booked && !data.booked.zoom), defaultLink: data.defaultLink }) : null), [data, selected]);
+  // What a booking on a time added without a fixed link gets: the default interview link, a Google Meet room or nothing.
+  // Tags only where they tell times apart: when Zoom is in use for some of the listed times and not for others.
+  const someZoom = useMemo(() => (data?.times ?? []).some(time => time.meeting === "zoom"), [data]);
+  const emptyLink = data ? emptyLinkOutcome(data.defaultLink, data.google) : "";
+  const noLinkAtAll = Boolean(data && !data.defaultLink.set && !data.google);
 
   const setMany = (ids: string[], on: boolean) => setSelected(previous => {
     const next = new Set(previous);
@@ -244,6 +266,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
               <div className="space-y-1.5 px-5 pt-3 text-xs leading-relaxed text-slate-600">
                 <p>{status}</p>
                 <p className="text-slate-500">A time can be offered to several applicants: whoever books it first gets it, and it disappears from the others’ choices.</p>
+                <p className="text-slate-500">Family replied that no time works? Add the agreed time here (it must start more than 12 hours from now), tick only that time and email it: they confirm with one click and get the link, and a reminder when the interview is more than a day away.</p>
               </div>
 
               <section className="mx-5 mt-4 rounded-xl border border-slate-200" aria-labelledby="offer-add-title">
@@ -262,8 +285,13 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
                     </div>
                     <div>
                       <label htmlFor="offer-link-fixed" className={ui.label}>Fixed meeting link (optional)</label>
-                      <input id="offer-link-fixed" type="url" inputMode="url" value={meetingUrl} onChange={event => setMeetingUrl(event.target.value)} placeholder={data.google ? "https://… (leave empty for Google Meet)" : "https://… (Zoom or another meeting link)"} className={ui.input} />
-                      <p className={`mt-1 text-[11px] ${data.google ? "text-slate-400" : "text-amber-700"}`}>{data.google ? "Google Calendar is connected: a booking gets a Google Meet link unless you give a fixed link." : "Google Calendar is not connected, so bookings get no Meet link: give a fixed meeting link here, or send one to the applicant yourself."}</p>
+                      <input id="offer-link-fixed" type="url" inputMode="url" value={meetingUrl} onChange={event => setMeetingUrl(event.target.value)} placeholder={noLinkAtAll ? "https://… (Zoom or another meeting link)" : `https://… (leave empty for ${emptyLink})`} className={ui.input} />
+                      <p className={`mt-1 text-[11px] ${noLinkAtAll || data.defaultLink.problem ? "text-amber-700" : "text-slate-400"}`}>
+                        {data.defaultLink.problem ? `${data.defaultLink.problem} ` : ""}
+                        {noLinkAtAll
+                          ? "Left empty, a booking on these times gets no link: no default interview link is set and Google Calendar is not connected. Give a fixed meeting link here, or send one to the applicant yourself."
+                          : `Left empty, a booking on these times gets ${emptyLink}${data.defaultLink.set && !data.defaultLink.zoom ? " (not a zoom.us link, so emails say “online interview”)" : ""}. A link typed here is used for these times instead.`}
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="text-xs text-slate-500" aria-live="polite">
@@ -309,6 +337,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
                               <input type="checkbox" checked={selected.has(time.id)} onChange={event => setMany([time.id], event.target.checked)} className="h-4 w-4 shrink-0 accent-blue-600" />
                               <ZonedRange start={start} end={end} zone={zone} className={`${korea ? "w-24" : "w-40"} shrink-0 text-sm`} />
                               <span className="min-w-0 flex-1 truncate text-xs text-slate-500">{time.note}</span>
+                              {someZoom && time.meeting !== "zoom" && <span className={`${ui.badge} ${tone.slate}`}>{NOT_ZOOM_TAG[time.meeting]}</span>}
                               {shared > 0 && <span title={others(time)} className={`${ui.badge} ${tone.amber} gap-1`}><Users className="h-3 w-3" aria-hidden="true" />Also offered to {shared}<span className="sr-only">: {others(time)}</span></span>}
                             </label>
                           </li>;
@@ -324,6 +353,7 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
           <div className="border-t border-slate-200 px-5 py-4">
             {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
             {tooMany && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Offer at most {MAX_OFFERED_TIMES} times with one link ({chosen.length} ticked).</p>}
+            {medium && <p role="status" className={`mb-3 rounded-lg px-3 py-2 text-xs font-medium ${medium.zoom ? "bg-slate-50 text-slate-700" : "bg-amber-50 text-amber-900"}`}>{medium.text}</p>}
             <div className="flex flex-wrap items-center justify-end gap-2">
               {onSkip && <button type="button" onClick={() => void skip()} disabled={Boolean(busy)} className="mr-auto text-sm font-semibold text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50">{busy === "skip" ? "Moving…" : "Move without a link"}</button>}
               <button type="button" onClick={onClose} disabled={Boolean(busy)} className={ui.btnSecondary}>Cancel</button>
@@ -332,6 +362,9 @@ export default function OfferTimesDialog({ applicationId, studentName, movesStep
             </div>
             <p className="mt-2 text-right text-xs text-slate-500">{chosen.length === 0 ? "Tick at least one time. " : ""}{movesStep ? "Emailing or copying also moves the application to Passed screening." : "Nothing changes until you email or copy the link."}</p>
             {!korea && <p className="mt-1 text-right text-xs font-medium text-amber-700">The email gives each time in Korea time and in {zoneName(zone, "en")}.</p>}
+            {data && <p className="mt-1 text-right text-xs text-slate-500">Replies to this email go to {data.replyTo}.</p>}
+            {data?.mailName.name && <p className="mt-1 text-right text-xs text-slate-500">The interview emails call the student <span className="font-semibold text-slate-800">{data.mailName.name}</span>.</p>}
+            {data && !data.mailName.name && <p className="mt-1 text-right text-xs font-medium text-amber-700">{data.mailName.leftOut ? `The name typed in the application (“${data.mailName.leftOut}”) does not have the shape of a name, so the interview emails are worded without a name.` : "The application has no student name, so the interview emails are worded without a name."}</p>}
           </div>
         </>}
       </div>

@@ -922,8 +922,8 @@ export const ko: Dictionary = {
     eyebrow: "CRI 입학 인터뷰",
     title: "인터뷰 시간을 골라 주세요",
     bookedTitle: "인터뷰가 예약되었습니다",
-    intro: (name: string, program: string) => `${name ? `${name} 학생, ` : ""}${program} 지원서의 1차 서류 심사 합격을 축하드립니다. 짧은 온라인 인터뷰를 진행하려고 하니 편하신 시간을 골라 주세요.`,
-    bookedIntro: (program: string) => `${program} 입학 인터뷰 일정입니다.`,
+    intro: (name: string, course: string, zoom = false) => `${name ? `${name} 학생, ` : ""}${course} 1차 서류 심사 합격을 축하드립니다. ${zoom ? "Zoom으로 짧은 온라인 인터뷰를" : "짧은 온라인 인터뷰를"} 진행하려고 하니 편하신 시간을 골라 주세요.`,
+    bookedIntro: (course: string) => `${course} 입학 인터뷰 일정입니다.`,
     zoneLabel: "시간 표시 기준",
     zoneHint: "처음에는 접속하신 기기의 시간대로 보여 드리며, 다른 시간대를 고르셔도 됩니다. 한국 시간과 다르면 각 시간 아래에 한국 시간도 함께 적어 드립니다.",
     thisDevice: "이 기기",
@@ -953,6 +953,7 @@ export const ko: Dictionary = {
     changeUntil: "인터뷰 6시간 전까지 이 페이지에서 시간을 바꾸거나 취소하실 수 있습니다.",
     tooLateToChange: "인터뷰 시작까지 6시간이 남지 않아 이 페이지에서는 바꿀 수 없습니다. 입학팀에 연락해 주세요.",
     tips: "조용한 곳에서 몇 분 일찍 접속해 주세요.",
+    zoomName: "Zoom에는 학생 이름으로 접속해 주세요.",
     contact: "입학팀 문의",
     states: {
       invalid: { title: "올바르지 않은 링크입니다", body: "메일에 있는 링크를 끝까지 여셨는지 확인하시거나 입학팀에 문의해 주세요." },

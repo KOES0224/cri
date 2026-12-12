@@ -3,8 +3,10 @@
 import { requireAdmin } from "@/lib/admin";
 import { changeApplication, changeApplicationStep } from "@/lib/application-workflow";
 import { isPipelineStep, stepOf } from "@/lib/application-pipeline";
-import { cancelBookingByAdmin, cancelReleasedEvents, checkOfferedTimes, createSlots, ensureInvite, interviewOfferFor, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
+import { cancelBookingByAdmin, cancelReleasedEvents, checkOfferedTimes, createSlots, ensureInvite, interviewMailName, interviewOfferFor, loadInterviewApplication, releaseInterviewsOf, sendInvite } from "@/lib/interviews";
+import { letterFamilyMayHold } from "@/lib/admission-offers";
 import { SLOT_GAPS, SLOT_LENGTHS, checkMeetingUrl } from "@/lib/interview-slots";
+import { mailSettings } from "@/lib/mail-settings";
 import { KOREA_TIME_ZONE, isSupportedTimeZone } from "@/lib/time-zones";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
@@ -74,13 +76,41 @@ export async function updateApplicationStepStatus(stepId: string, status: string
 }
 
 /**
- * Moves an application to a pipeline step (src/lib/application-pipeline.ts) through the shared workflow. "Enrolled"
- * needs `enrollmentConfirmed` (tuition arrangements and registration checked). Dates come back as ISO strings.
+ * For an application at Passed interview: the acceptance letter its family holds, or may hold (one whose sending was
+ * never confirmed), in words for the question asked before the application leaves that step. Null otherwise.
  */
-export async function setApplicationStep(applicationId: string, step: string, expectedUpdatedAt?: Date | string, enrollmentConfirmed = false) {
+async function letterBehindAcceptance(applicationId: string): Promise<{ text: string; sentAt: string | null; sentTo: string[] } | null> {
+  const current = await prisma.application.findUnique({ where: { id: applicationId }, select: { status: true, stage: true } });
+  if (!current || stepOf(current.status, current.stage) !== "OFFERED") return null;
+  const letter = await letterFamilyMayHold(applicationId);
+  if (!letter) return null;
+  const to = letter.sentTo.join(", ");
+  return {
+    text: letter.sentAt ? `An acceptance letter was emailed on ${formatKST(letter.sentAt, "MMM d, HH:mm")} KST to ${to}.` : `An acceptance letter to ${to} was started and never confirmed: it may have reached the family.`,
+    sentAt: letter.sentAt ? letter.sentAt.toISOString() : null,
+    sentTo: letter.sentTo,
+  };
+}
+
+/** The older editors cannot ask the question, so they refuse and point to the Step select, which can. */
+const USE_STEP_SELECT = "Change the step with the Step select on Applications: it asks before an accepted applicant is moved.";
+
+/**
+ * Moves an application to a pipeline step (src/lib/application-pipeline.ts) through the shared workflow. "Enrolled"
+ * needs `enrollmentConfirmed` (tuition arrangements and registration checked). Taking an application out of Passed
+ * interview after an acceptance letter was emailed needs `letterWithdrawalConfirmed`: without it the answer carries
+ * `letterEmailed` and nothing changes, so the screen can ask first (checked here, not in the browser, so a list that
+ * does not know about the letter cannot skip it). Moving to Passed interview here emails nothing: the letter goes out
+ * from the "Acceptance letter" dialog (src/app/actions/admissionOffers.ts). Dates come back as ISO strings.
+ */
+export async function setApplicationStep(applicationId: string, step: string, expectedUpdatedAt?: Date | string, enrollmentConfirmed = false, letterWithdrawalConfirmed = false) {
   try {
     if (!isPipelineStep(step)) throw new Error("Choose one of the listed steps.");
     const actor = await adminActor();
+    if (!letterWithdrawalConfirmed && step !== "OFFERED" && step !== "ENROLLED") {
+      const letter = await letterBehindAcceptance(applicationId);
+      if (letter) return { success: false as const, error: `${letter.text} Moving this application away from Passed interview does not tell the family: confirm to move it anyway.`, letterEmailed: { sentAt: letter.sentAt, sentTo: letter.sentTo } };
+    }
     const updated = await changeApplicationStep(applicationId, step, actor, expectedUpdatedAt, enrollmentConfirmed);
     refreshApplicationViews();
     return { success: true as const, status: updated.status, stage: updated.stage, step: updated.step, updatedAt: updated.updatedAt.toISOString() };
@@ -94,20 +124,26 @@ const chosenCount = (slotIds: unknown) => (Array.isArray(slotIds) ? new Set(slot
 
 /**
  * The "Interview times" dialog: the bookable open times for the application's program (with the other applicants each
- * is offered to) and the times its link offers now. Dates come back as ISO strings.
+ * is offered to and what meeting link a booking on each would get) and the times its link offers now, plus the inbox
+ * replies to the invitation go to (`replyTo`). Dates come back as ISO strings.
  */
 export async function getInterviewOffer(applicationId: string) {
   try {
     await adminActor();
     const offer = await interviewOfferFor(applicationId);
     if (!offer) return { success: false as const, error: "Application not found." };
+    const application = await loadInterviewApplication(applicationId);
     return {
       success: true as const,
       offer: {
         ...offer,
+        // The student's name as the emails will print it (the interview emails have no preview): shown in the dialog.
+        mailName: application ? interviewMailName(application) : { name: "", leftOut: null },
         link: offer.link ? { ...offer.link, sentAt: offer.link.sentAt.toISOString() } : null,
-        booked: offer.booked ? { startsAt: offer.booked.startsAt.toISOString(), endsAt: offer.booked.endsAt.toISOString() } : null,
+        booked: offer.booked ? { startsAt: offer.booked.startsAt.toISOString(), endsAt: offer.booked.endsAt.toISOString(), zoom: offer.booked.zoom } : null,
         times: offer.times.map(time => ({ ...time, startsAt: time.startsAt.toISOString(), endsAt: time.endsAt.toISOString() })),
+        // Where a family's reply to the invitation lands (the Reply-To of every interview email): shown in the dialog.
+        replyTo: mailSettings().inbox,
       },
     };
   } catch (error) {
@@ -241,6 +277,10 @@ export async function cancelInterviewBooking(applicationId: string) {
 export async function updateApplicationStatus(applicationId: string, status: string, expectedUpdatedAt?: Date | string) {
   try {
     const admin = await requireAdmin();
+    if (status !== "ACCEPTED") {
+      const letter = await letterBehindAcceptance(applicationId);
+      if (letter) throw new Error(`${letter.text} ${USE_STEP_SELECT}`);
+    }
     const session = await getServerSession(authOptions);
     const updated = await changeApplication(applicationId, { status }, { id: admin.id, name: session?.user.name || "Administrator" }, expectedUpdatedAt);
     revalidatePath("/dashboard", "layout");
@@ -380,6 +420,9 @@ export async function scheduleUserGoogleMeeting(userId: string, title: string, s
 /**
  * Updates application tracking metadata from the spreadsheet view
  */
+/** What the sheet's processing columns may change through `updateApplicationProcessingFields`. */
+const PROCESSING_FIELDS = new Set(["stage", "finalRegisteredCourse", "interviewDate", "paymentDeadline", "interviewComments", "generalComments"]);
+
 export async function updateApplicationProcessingFields(
   id: string,
   data: Partial<{ stage: string; finalRegisteredCourse: string; interviewDate: Date | null; paymentDeadline: Date | null; interviewComments: string; generalComments: string }>,
@@ -388,8 +431,15 @@ export async function updateApplicationProcessingFields(
 ) {
   try {
     const admin = await requireAdmin();
+    // Only the fields this action is for: a request made by hand could otherwise carry `status`, which the shared
+    // workflow accepts and which would move the step past the question below.
+    const fields = Object.fromEntries(Object.entries(data ?? {}).filter(([key]) => PROCESSING_FIELDS.has(key))) as typeof data;
+    if (typeof fields.stage === "string" && fields.stage !== "PAYMENT" && fields.stage !== "ENROLLED") {
+      const letter = await letterBehindAcceptance(id);
+      if (letter) throw new Error(`${letter.text} ${USE_STEP_SELECT}`);
+    }
     const session = await getServerSession(authOptions);
-    const updated = await changeApplication(id, data, { id: admin.id, name: session?.user.name || "Administrator" }, expectedUpdatedAt, enrollmentConfirmed);
+    const updated = await changeApplication(id, fields, { id: admin.id, name: session?.user.name || "Administrator" }, expectedUpdatedAt, enrollmentConfirmed);
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/applications-admin");
     // Avoid replacing the spreadsheet while a field is being edited.

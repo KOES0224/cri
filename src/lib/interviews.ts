@@ -10,7 +10,10 @@ import { KOREA_TIME_ZONE, formatSlotPlainIn, isKoreaTimeZone, resolveZonedTime, 
 import { RELEASED_SLOT } from "@/lib/interview-rules";
 import { validInviteToken } from "@/lib/interview-link";
 import { buildIcs } from "@/lib/ics";
-import { cancelInterviewEvent, createInterviewEvent, googleCalendarConfigured, moveInterviewEvent } from "@/lib/google-calendar";
+import { GOOGLE_EMAILS_GUESTS, cancelInterviewEvent, createInterviewEvent, googleCalendarConfigured, moveInterviewEvent } from "@/lib/google-calendar";
+import { bookingLink, defaultMeeting, defaultMeetingState, effectiveMeetingLink, isZoomUrl, meetingKind, offerMedium, type DefaultMeetingState, type MeetingKind } from "@/lib/interview-meeting";
+import { letterName, oneLine, joinName, courseLabel } from "@/lib/admission-offer";
+import { programFacts } from "@/lib/program-policy";
 import { notifyAdmissionsInterview, notifyAdmissionsOffersRunOut, sendInterviewBookedMail, sendInterviewCancelledMail, sendInterviewInviteMail, sendInterviewReminderMail, type InterviewMailApp, type InterviewMailSlot } from "@/lib/interview-mail";
 
 /**
@@ -26,9 +29,10 @@ import { notifyAdmissionsInterview, notifyAdmissionsOffersRunOut, sendInterviewB
  * 3. The applicant books one of the offered times there: at least 12 hours ahead, and may change (to another offered
  *    time) or cancel until 6 hours before. Booking claims the slot with one conditional update, so two people can never
  *    hold the same time, and an application holds at most one slot (unique applicationId). After the commit (best
- *    effort): a Google Calendar event with a Meet link (or the slot's fixed link), a confirmation email (with an .ics
- *    file when Google did not send an invitation) and a note to admissions, which also names the other applicants
- *    that time was the last open one for.
+ *    effort): a Google Calendar event on the admissions calendar (Google emails nobody: google-calendar.ts), the
+ *    booking's meeting link (the time's fixed link, else the default interview link, else a Google Meet room:
+ *    src/lib/interview-meeting.ts), a confirmation email with the link and an .ics file, and a note to admissions,
+ *    which also names the other applicants that time was the last open one for.
  * 4. Every 15 minutes (/api/cron/interviews), and whenever an admin opens Applications or Interviews: applications
  *    whose booked interview has ended move to Interview done (actor "Automatic"), and bookings made more than a day
  *    ahead get one reminder about 24 hours before. The cron also tells admissions about applicants whose last open
@@ -65,8 +69,11 @@ export type InterviewApplication = {
   stage: string;
   updatedAt: Date;
   programTitle: string;
+  programCategory: string;
   accountEmail: string;
   accountName: string | null;
+  /** The account's role: only a student's own account name may stand in for a missing student name in a family email. */
+  accountRole: string | null;
   form: Record<string, unknown>;
 };
 
@@ -82,10 +89,10 @@ const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
 export async function loadInterviewApplication(id: string): Promise<InterviewApplication | null> {
   const app = await prisma.application.findUnique({
     where: { id },
-    select: { id: true, userId: true, programId: true, status: true, stage: true, updatedAt: true, content: true, program: { select: { title: true } }, user: { select: { email: true, name: true } } },
+    select: { id: true, userId: true, programId: true, status: true, stage: true, updatedAt: true, content: true, program: { select: { title: true, category: true } }, user: { select: { email: true, name: true, role: true } } },
   });
   if (!app) return null;
-  return { id: app.id, userId: app.userId, programId: app.programId, status: app.status, stage: app.stage, updatedAt: app.updatedAt, programTitle: app.program.title, accountEmail: app.user.email, accountName: app.user.name, form: parseApplicationForm(app.content) };
+  return { id: app.id, userId: app.userId, programId: app.programId, status: app.status, stage: app.stage, updatedAt: app.updatedAt, programTitle: app.program.title, programCategory: app.program.category, accountEmail: app.user.email, accountName: app.user.name, accountRole: app.user.role, form: parseApplicationForm(app.content) };
 }
 
 /** Everyone the application names: the account email plus the student and parent emails typed in the form. */
@@ -96,11 +103,36 @@ export function applicantRecipients(app: { accountEmail: string | null; form: Re
 
 /** The student's name as typed in the form, else the account name. */
 export function studentNameOf(app: { accountName: string | null; form: Record<string, unknown> }): string {
-  return `${text(app.form.studentFirstName)} ${text(app.form.studentLastName)}`.trim() || app.accountName?.trim() || "";
+  return joinName(text(app.form.studentFirstName), text(app.form.studentLastName), app.accountName) || app.accountName?.trim() || "";
+}
+
+/**
+ * The application as the interview emails name it. `studentName` is what a family reads: the form's name through
+ * letterName (src/lib/admission-offer.ts), so a Korean name is written family name first (김민준) and a "name" that
+ * does not have the shape of a name (a sentence, a link, digits, signs) is left out (the emails are then worded without a name), because
+ * text typed by an applicant must never add a line to an email that carries CRI's name. `adminName` is the name as
+ * the admin screens show it (studentNameOf), on one line, for the notices to admissions only. The calendar entry is
+ * shown to the family as well (its guests see it in their own calendar), so it uses `studentName`.
+ * Without a student name in the form, the account's name stands in only when the account is the student's own: a
+ * parent's or an agency's name is never printed as "{name} 학생" (the acceptance letter follows the same rule).
+ */
+/**
+ * The student's name as the interview emails print it, and what was left out when the typed name does not have the
+ * shape of a name. The "Interview times" window shows this before the first email goes out: the interview emails
+ * have no preview of their own.
+ */
+export function interviewMailName(app: InterviewApplication): { name: string; leftOut: string | null } {
+  const { name, leftOut } = letterName({ first: app.form.studentFirstName, last: app.form.studentLastName, fallback: app.accountRole === "STUDENT" ? app.accountName : null, accountName: app.accountName });
+  return { name, leftOut };
 }
 
 function mailApp(app: InterviewApplication): InterviewMailApp {
-  return { id: app.id, programTitle: app.programTitle, studentName: studentNameOf(app), recipients: applicantRecipients(app), accountEmail: app.accountEmail, userId: app.userId };
+  const { name } = interviewMailName(app);
+  // The emails to the family never name the course by its bare title ("Oxford Psychology" alone reads as the university's own
+  // admission): it says which CRI program the course belongs to, as the acceptance letter does.
+  const facts = programFacts({ category: app.programCategory });
+  const course = courseLabel({ title: app.programTitle, programName: facts.kind === "other" ? null : facts.name });
+  return { id: app.id, programTitle: app.programTitle, course, studentName: name, adminName: oneLine(studentNameOf(app), 120), recipients: applicantRecipients(app), accountEmail: app.accountEmail, userId: app.userId };
 }
 
 // ── invitations ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -153,7 +185,8 @@ async function requireScreened(applicationId: string): Promise<InterviewApplicat
   return app;
 }
 
-export type OfferedTimes = { ok: true; ids: string[]; slots: Array<{ id: string; startsAt: Date; endsAt: Date }>; dropped: number } | { ok: false; error: string };
+/** `meetingUrl`: each time's own fixed link (null without one), so the invitation can tell whether every time is on Zoom. */
+export type OfferedTimes = { ok: true; ids: string[]; slots: Array<{ id: string; startsAt: Date; endsAt: Date; meetingUrl: string | null }>; dropped: number } | { ok: false; error: string };
 
 /**
  * The times admissions chose to offer an application, checked against the pool: each must exist, be open (not booked),
@@ -167,7 +200,7 @@ export async function checkOfferedTimes(programId: string, slotIds: unknown, now
   const candidates = requested.filter(validSlotId);
   if (!candidates.length) return { ok: false, error: NO_TIMES_CHOSEN };
   if (candidates.length > MAX_OFFERED_TIMES) return { ok: false, error: `Offer at most ${MAX_OFFERED_TIMES} times with one link.` };
-  const slots = await prisma.interviewSlot.findMany({ where: { id: { in: candidates }, ...openSlotWhere(programId, now) }, orderBy: { startsAt: "asc" }, select: { id: true, startsAt: true, endsAt: true } });
+  const slots = await prisma.interviewSlot.findMany({ where: { id: { in: candidates }, ...openSlotWhere(programId, now) }, orderBy: { startsAt: "asc" }, select: { id: true, startsAt: true, endsAt: true, meetingUrl: true } });
   if (!slots.length) return { ok: false, error: "None of the chosen times can be offered any more: they were booked, start within 12 hours, were deleted or belong to another program. Choose other times." };
   return { ok: true, ids: slots.map((slot) => slot.id), slots, dropped: requested.length - slots.length };
 }
@@ -189,6 +222,9 @@ export async function ensureInvite(applicationId: string, slotIds: unknown, crea
  * there is none). The first email with a link is the invitation (screening passed, congratulations); once one went out,
  * later emails with the same link only give the times again, as new times replacing the earlier ones when the set
  * changed. The times are listed in Korea time, and also in `timeZone` when admissions chose another zone in the dialog.
+ * The email says the interview is on Zoom only when that is true of every offered time (its own link, else the
+ * default interview link) and of the booking the applicant already holds, if any (offerMedium); otherwise it keeps
+ * "online interview".
  * `sentTo` and `sentAt` are written only once the email went out, so the admin list never shows a link as emailed
  * when the send failed ("Link made, not emailed"); the offered times are saved either way.
  */
@@ -200,8 +236,10 @@ export async function sendInvite(applicationId: string, slotIds: unknown, option
   if (!recipients.length) throw new Error("This application has no valid email address. Use Copy link and send it another way.");
   const { token, url, previous } = await createInvite(applicationId, offer.ids, { createdBy: options.createdBy });
   const followUp = previous?.emailed ? { newTimes: !sameSet(previous.slotIds, offer.ids) } : null;
+  const held = await prisma.interviewSlot.findUnique({ where: { applicationId }, select: { meetingUrl: true, meetLink: true } });
+  const medium = offerMedium(offer.slots, held);
   // `timeZone`: the zone admissions viewed the times in; the email then gives each time in it too (checked there).
-  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots, followUp, timeZone: options.timeZone ?? null });
+  const mail = await sendInterviewInviteMail({ app: mailApp(app), url, token, slots: offer.slots, followUp, timeZone: options.timeZone ?? null, medium });
   if (mail.sent) await prisma.interviewInvite.updateMany({ where: { token }, data: { sentAt: new Date(), sentTo: recipients.join(", ") } });
   return { token, url, recipients, sent: mail.sent, error: mail.error, offered: offer.ids.length, dropped: offer.dropped };
 }
@@ -213,10 +251,14 @@ function openSlotWhere(programId: string, now: Date): Prisma.InterviewSlotWhereI
   return { applicationId: null, startsAt: { gt: new Date(now.getTime() + BOOKING_LEAD_MS) }, OR: [{ programId: null }, { programId }] };
 }
 
-/** The applicant's page: the times offered with their link that can still be booked (open, 12+ hours ahead). */
+/**
+ * The applicant's page: the times offered with their link that can still be booked (open, 12+ hours ahead).
+ * `meetingUrl` (the time's own fixed link) is for the server only, to decide whether the page may say "Zoom": the
+ * link of a time that is not booked never goes to the browser.
+ */
 export async function openSlotsFor(app: { programId: string }, slotIds: string[], now = new Date()) {
   if (!slotIds.length) return [];
-  return prisma.interviewSlot.findMany({ where: { id: { in: slotIds }, ...openSlotWhere(app.programId, now) }, orderBy: { startsAt: "asc" }, take: 300, select: { id: true, startsAt: true, endsAt: true } });
+  return prisma.interviewSlot.findMany({ where: { id: { in: slotIds }, ...openSlotWhere(app.programId, now) }, orderBy: { startsAt: "asc" }, take: 300, select: { id: true, startsAt: true, endsAt: true, meetingUrl: true } });
 }
 
 export type OfferedTo = { applicationId: string; name: string; booked: boolean };
@@ -262,14 +304,20 @@ export type InterviewOffer = {
   step: ReturnType<typeof stepOf>;
   /** The live link: whether an email with it went out, and how many times it offers in all. */
   link: { emailed: boolean; sentAt: Date; offered: number } | null;
-  booked: { startsAt: Date; endsAt: Date } | null;
+  /** The booking the applicant holds; `zoom`: its meeting link is a Zoom link (it counts for what the email says). */
+  booked: { startsAt: Date; endsAt: Date; zoom: boolean } | null;
   /** The link's offered times that can still be offered (preselected; a new link starts with none). */
   offeredIds: string[];
-  /** Bookable open times: not booked, more than 12 hours ahead, this program's or any program's. */
-  times: Array<{ id: string; startsAt: Date; endsAt: Date; programId: string | null; note: string | null; alsoOfferedTo: OfferedTo[] }>;
-  /** For "Add times": whether bookings get a Google Meet link by themselves, and the fixed meeting link used last. */
+  /**
+   * Bookable open times: not booked, more than 12 hours ahead, this program's or any program's. `meeting`: what a
+   * booking of this applicant on that time gets (MeetingKind, after applying the default link; never the link itself).
+   */
+  times: Array<{ id: string; startsAt: Date; endsAt: Date; programId: string | null; note: string | null; alsoOfferedTo: OfferedTo[]; meeting: MeetingKind }>;
+  /** For "Add times": whether a booking without any link gets a Google Meet room, and the fixed meeting link used last. */
   google: boolean;
   lastMeetingUrl: string | null;
+  /** The default interview link (INTERVIEW_MEETING_URL): set or not, a Zoom link or not, or why it is ignored. Not the link. */
+  defaultLink: DefaultMeetingState;
 };
 
 export async function interviewOfferFor(applicationId: string, now = new Date()): Promise<InterviewOffer | null> {
@@ -277,23 +325,26 @@ export async function interviewOfferFor(applicationId: string, now = new Date())
   if (!app) return null;
   const [invite, held, pool, lastFixed] = await Promise.all([
     activeInvite(applicationId),
-    prisma.interviewSlot.findUnique({ where: { applicationId }, select: { startsAt: true, endsAt: true } }),
-    prisma.interviewSlot.findMany({ where: openSlotWhere(app.programId, now), orderBy: { startsAt: "asc" }, take: 500, select: { id: true, startsAt: true, endsAt: true, programId: true, note: true } }),
+    prisma.interviewSlot.findUnique({ where: { applicationId }, select: { startsAt: true, endsAt: true, meetingUrl: true, meetLink: true } }),
+    prisma.interviewSlot.findMany({ where: openSlotWhere(app.programId, now), orderBy: { startsAt: "asc" }, take: 500, select: { id: true, startsAt: true, endsAt: true, programId: true, note: true, meetingUrl: true } }),
     prisma.interviewSlot.findFirst({ where: { meetingUrl: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { meetingUrl: true } }),
   ]);
   const others = await offeredElsewhere(pool.map((slot) => slot.id), applicationId);
   const open = new Set(pool.map((slot) => slot.id));
+  const meeting = defaultMeeting(), google = googleCalendarConfigured();
   return {
     applicationId,
     studentName: studentNameOf(app) || app.accountEmail,
     programTitle: app.programTitle,
     step: stepOf(app.status, app.stage),
     link: invite ? { emailed: Boolean(invite.sentTo), sentAt: invite.sentAt, offered: new Set(invite.slotIds).size } : null,
-    booked: held,
+    booked: held ? { startsAt: held.startsAt, endsAt: held.endsAt, zoom: isZoomUrl(effectiveMeetingLink(held, meeting.url)) } : null,
     offeredIds: invite ? Array.from(new Set(invite.slotIds)).filter((id) => open.has(id)) : [],
-    times: pool.map((slot) => ({ ...slot, alsoOfferedTo: others.get(slot.id) ?? [] })),
-    google: googleCalendarConfigured(),
+    // The times' own links stay on the server: the dialog only needs to know what each booking would get.
+    times: pool.map(({ meetingUrl, ...slot }) => ({ ...slot, alsoOfferedTo: others.get(slot.id) ?? [], meeting: meetingKind({ meetingUrl }, { held, fallback: meeting.url, google }) })),
+    google,
     lastMeetingUrl: lastFixed?.meetingUrl ?? null,
+    defaultLink: defaultMeetingState(meeting),
   };
 }
 
@@ -387,17 +438,23 @@ class Refused extends Error {
   constructor(readonly code: BookingCode | CancelCode) { super(code); }
 }
 
-type LockedApplication = { id: string; userId: string; programId: string; status: string; stage: string; updatedAt: Date };
+export type LockedApplication = { id: string; userId: string; programId: string; status: string; stage: string; updatedAt: Date };
 
-async function lockApplication(tx: Prisma.TransactionClient, id: string): Promise<LockedApplication | null> {
+/** Locks the application row for the rest of the transaction (bookings, offered times and scholarship saves take it first). */
+export async function lockApplication(tx: Prisma.TransactionClient, id: string): Promise<LockedApplication | null> {
   const rows = await tx.$queryRaw<LockedApplication[]>`SELECT "id", "userId", "programId", "status", "stage", "updatedAt" FROM "Application" WHERE "id" = ${id} FOR UPDATE`;
   return rows[0] ?? null;
 }
 
 type SlotRow = { id: string; startsAt: Date; endsAt: Date; programId: string | null; meetingUrl: string | null; meetLink: string | null; calendarEventId: string | null; bookedAt: Date | null; bookedTimeZone: string | null };
 
-function meetingLinkOf(slot: { meetingUrl: string | null; meetLink: string | null }): string | null {
-  return slot.meetingUrl || slot.meetLink || null;
+/**
+ * The meeting link of a time as every email and page gives it: its own fixed link, else the link stored for its
+ * booking (a Google Meet room, or the default as it was when booked), else the default interview link
+ * (src/lib/interview-meeting.ts).
+ */
+function meetingLinkOf(slot: { meetingUrl: string | null; meetLink: string | null }, fallback: string | null = defaultMeeting().url): string | null {
+  return effectiveMeetingLink(slot, fallback);
 }
 
 /** The .ics for a booking: the same UID in the email attachment and the download, so adding both updates one entry. */
@@ -464,21 +521,42 @@ export async function bookSlot(token: string, slotId: string, options: { now?: D
   return { ok: true, unchanged: false, changed: Boolean(outcome.previous), slot: { id: outcome.slot.id, startsAt: outcome.slot.startsAt, endsAt: outcome.slot.endsAt, meetingLink } };
 }
 
-/** Calendar event and emails after a booking committed. Never throws; returns the meeting link known now. */
+/**
+ * Calendar event and emails after a booking committed. Never throws; returns the meeting link known now.
+ *
+ * The booking's link (bookingLink, src/lib/interview-meeting.ts): the time's own fixed link; else, for a moved
+ * booking that has a Google Meet room, that room; else the default interview link as it is now; else a Google Meet
+ * room, when Google makes one. A link known beforehand goes into the Google event as its location, and no Meet room
+ * is requested.
+ *
+ * A link that is not the time's own is stored on the booked slot (meetLink) together with the event id, with or
+ * without a Google event, so a booking keeps the link it was confirmed with when INTERVIEW_MEETING_URL changes later
+ * (a slot that is released loses it: RELEASED_SLOT). The store is conditional on this very booking still standing
+ * (same slot, application and bookedAt). When the applicant moved or cancelled in the meantime, nothing is written
+ * over the newer state, the event made or moved here is deleted (the newer booking makes its own: it saw no event on
+ * this slot), and no confirmation goes out for a booking that no longer exists.
+ */
 async function afterBooking(applicationId: string, slot: SlotRow, previous: SlotRow | null, token: string, timeZone: string | null): Promise<string | null> {
+  const fallback = defaultMeeting().url;
   try {
     const app = await loadInterviewApplication(applicationId);
-    if (!app) return meetingLinkOf(slot);
+    if (!app) return meetingLinkOf(slot, fallback);
     const url = interviewUrl(token);
     const mail = mailApp(app);
-    let eventId: string | null = null, meetLink: string | null = null;
-    // A moved booking keeps its Google event (and Meet room) when the meeting setup is the same.
+    // The link as far as it is known before Google is asked; null: a Meet room, if Google makes one.
+    let link = bookingLink(slot, previous, fallback);
+    let eventId: string | null = null;
     if (previous?.calendarEventId) {
-      if ((previous.meetingUrl || null) === (slot.meetingUrl || null) && (await moveInterviewEvent(previous.calendarEventId, slot.startsAt, slot.endsAt))) {
+      // A moved booking keeps its Google event (and with it a Meet room) when that event already carries the link the
+      // booking has at its new time: its Meet room, the same fixed link, or the same default. Otherwise the event is
+      // replaced: another fixed link, a default that changed, or an event without a link when there is one now.
+      const carried = previous.meetingUrl || previous.meetLink || null;
+      if (carried === link && (await moveInterviewEvent(previous.calendarEventId, slot.startsAt, slot.endsAt))) {
         eventId = previous.calendarEventId;
-        meetLink = previous.meetLink;
       } else {
         await cancelInterviewEvent(previous.calendarEventId);
+        // The old event is gone, and a Meet room goes with it: the link is the new time's own or the default again.
+        link = bookingLink(slot, null, fallback);
       }
     }
     if (!eventId) {
@@ -489,20 +567,26 @@ async function afterBooking(applicationId: string, slot: SlotRow, previous: Slot
         start: slot.startsAt,
         end: slot.endsAt,
         attendees: mail.recipients,
-        meetingUrl: slot.meetingUrl,
+        meetingUrl: link,
       });
-      if (created) { eventId = created.eventId; meetLink = created.meetLink; }
+      if (created) { eventId = created.eventId; link = link || created.meetLink; }
     }
-    if (eventId) {
-      // Stored only while this booking still stands; otherwise the event just made is removed again.
-      const stored = await prisma.interviewSlot.updateMany({ where: { id: slot.id, applicationId, bookedAt: slot.bookedAt }, data: { calendarEventId: eventId, meetLink } });
-      if (stored.count !== 1) { await cancelInterviewEvent(eventId); return meetingLinkOf(slot); }
+    // Stored with the booking: the event, and the link when it is not the time's own (a Meet room or the default).
+    const issued = slot.meetingUrl ? null : link;
+    if (eventId || issued) {
+      const stored = await prisma.interviewSlot.updateMany({ where: { id: slot.id, applicationId, bookedAt: slot.bookedAt }, data: { calendarEventId: eventId, meetLink: issued } });
+      if (stored.count !== 1) {
+        if (eventId) await cancelInterviewEvent(eventId);
+        return meetingLinkOf(slot, fallback);
+      }
     }
-    const link = slot.meetingUrl || meetLink;
     const mailSlot: InterviewMailSlot = { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, bookedAt: slot.bookedAt, meetingLink: link };
-    const ics = eventId ? null : interviewIcs({ slot: mailSlot, programTitle: app.programTitle, url });
+    // Google emails the guests nothing (GOOGLE_EMAILS_GUESTS is off), so the confirmation always carries the calendar
+    // file; were Google's own invitations turned on again, only when Google made no event.
+    const calendarInvite = GOOGLE_EMAILS_GUESTS && Boolean(eventId);
+    const ics = calendarInvite ? null : interviewIcs({ slot: mailSlot, programTitle: app.programTitle, url });
     const before = previous ? { startsAt: previous.startsAt, endsAt: previous.endsAt } : null;
-    await sendInterviewBookedMail({ app: mail, slot: mailSlot, url, previous: before, calendarInvite: Boolean(eventId), ics, timeZone });
+    await sendInterviewBookedMail({ app: mail, slot: mailSlot, url, previous: before, calendarInvite, ics, timeZone });
     // The time may have been the last open one offered to other applicants: admissions is asked to send them new times.
     const othersWithoutTimes = await strandedBy(slot, applicationId).catch((error) => {
       console.error("[interviews] could not check the other applicants offered this time:", error instanceof Error ? error.message : error);
@@ -512,7 +596,7 @@ async function afterBooking(applicationId: string, slot: SlotRow, previous: Slot
     return link;
   } catch (error) {
     console.error("[interviews] after-booking steps failed:", error instanceof Error ? error.message : error);
-    return meetingLinkOf(slot);
+    return meetingLinkOf(slot, fallback);
   }
 }
 
@@ -528,7 +612,8 @@ export type CancelResult = { ok: true; email: CancelEmail; offered: number; offe
 
 /**
  * Cancels a booking. The applicant (through their link) may do it until 6 hours before; admissions until it starts.
- * The slot is free again (for anyone it is offered to), the Google event is deleted (Google tells the attendees) and,
+ * The slot is free again (for anyone it is offered to), the Google event is deleted (Google emails nobody while
+ * GOOGLE_EMAILS_GUESTS is off; the family hears it from the site's email) and,
  * while the application is still at Passed screening, the applicant is emailed: the same link to choose another of
  * the offered times, or, when none of them is open, that new times will follow. When admissions cancels, that time is
  * also taken off this applicant's offered times: the email asks them for another one.
@@ -691,6 +776,7 @@ async function loadInterviewInfo(applicationIds: string[], now: Date): Promise<M
     : [];
   const openById = new Map(openOffered.map((slot) => [slot.id, slot.programId]));
   const programOf = new Map(apps.map((app) => [app.id, app.programId]));
+  const fallback = defaultMeeting().url;
   for (const invite of invites) {
     const info = map.get(invite.applicationId);
     if (!info || info.invite) continue;
@@ -700,7 +786,7 @@ async function loadInterviewInfo(applicationIds: string[], now: Date): Promise<M
   }
   for (const slot of slots) {
     const info = slot.applicationId ? map.get(slot.applicationId) : undefined;
-    if (info) info.slot = { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, meetingLink: meetingLinkOf(slot) };
+    if (info) info.slot = { id: slot.id, startsAt: slot.startsAt, endsAt: slot.endsAt, meetingLink: meetingLinkOf(slot, fallback) };
   }
   for (const app of apps) {
     const info = map.get(app.id);
@@ -867,7 +953,8 @@ export async function applicationsWaitingForTimes(filter: { ids?: string[]; wher
     if (!item || item.slot) return [];
     const reason = item.invite ? (item.invite.offeredOpen === 0 ? "noOpenTime" : null) : item.manualDate ? null : "noLink";
     if (!reason) return [];
-    const name = studentNameOf({ accountName: app.user.name, form: parseApplicationForm(app.content) }) || app.user.email;
+    // On one line: this name is printed in the notices to admissions, also in a subject.
+    const name = oneLine(studentNameOf({ accountName: app.user.name, form: parseApplicationForm(app.content) }), 120) || app.user.email;
     return [{ applicationId: app.id, userId: app.userId, programId: app.programId, name, programTitle: app.program.title, reason, offered: item.invite?.offered ?? 0 }];
   });
 }

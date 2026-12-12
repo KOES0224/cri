@@ -47,16 +47,19 @@ export function canRebookAfterCancel(input: { otherOpenTimes: number; booked: { 
   return input.otherOpenTimes > 0 || (input.offeredIds.includes(input.booked.id) && bookable(input.booked.startsAt, input.now));
 }
 
-export const MEETING_URL_ERROR = "The meeting link must be a full https:// address.";
+export const MEETING_URL_ERROR = "The meeting link must be a full https:// address and nothing else (no passcode or other text after it).";
 
-/** A fixed meeting link typed by admissions (optional): empty is none; otherwise an https address of at most 500 characters. */
+/**
+ * A fixed meeting link typed by admissions (optional): empty is none; otherwise an https address of at most 500
+ * characters with no space in it (a pasted "https://… (passcode 123)" would be saved as one broken link).
+ */
 export function checkMeetingUrl(value: unknown): { ok: true; url: string | null } | { ok: false; error: string } {
   if (value === null || value === undefined) return { ok: true, url: null };
   if (typeof value !== "string") return { ok: false, error: MEETING_URL_ERROR };
   const url = value.trim();
   if (!url) return { ok: true, url: null };
   try {
-    if (url.length <= 500 && new URL(url).protocol === "https:") return { ok: true, url };
+    if (url.length <= 500 && !/\s/.test(url) && new URL(url).protocol === "https:") return { ok: true, url };
   } catch {}
   return { ok: false, error: MEETING_URL_ERROR };
 }

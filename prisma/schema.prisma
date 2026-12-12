@@ -196,6 +196,10 @@ model Application {
   user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   program   Program           @relation(fields: [programId], references: [id], onDelete: Cascade)
   steps     ApplicationStep[]
+  // Scholarship and acceptance letters. Read them with their own queries (src/lib/admission-offers.ts), never with
+  // `include` on an application query: the tables may be missing for a while after a deploy (see AdmissionOffer).
+  offer             AdmissionOffer?
+  acceptanceLetters AcceptanceLetter[]
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
 
@@ -203,6 +207,56 @@ model Application {
   @@index([userId])
   @@index([programId])
   @@index([studentId])
+}
+
+/// What admissions decided to offer an applicant with the acceptance, one row per application whose "Acceptance
+/// letter" window was used: the scholarship (null scholarshipKind = none) and the last email attempt that the mail
+/// provider refused. Wording and rules: src/lib/admission-offer.ts; storage and sending: src/lib/admission-offers.ts;
+/// see docs/admissions-automation.md.
+/// Tables of their own rather than columns on Application: every build runs `prisma db push`, and a build of an older
+/// branch would drop new empty columns from Application and break every query that reads a whole application, while a
+/// missing table only switches this feature off (list reads fail soft; nothing is emailed while it is missing).
+model AdmissionOffer {
+  applicationId String      @id
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  // AWARD: a scholarship without a figure. AMOUNT: scholarshipAmount whole units of scholarshipCurrency (USD or KRW).
+  // PERCENT: scholarshipPercent of the program tuition (100 = full tuition).
+  scholarshipKind     String?
+  scholarshipAmount   Int?
+  scholarshipCurrency String?
+  scholarshipPercent  Int?
+  setBy               String? // admin name of the last change
+  // The last attempt to email a letter that did not go out, and why (cleared when a letter is emailed).
+  letterError         String?
+  letterTriedAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt // also the version the dialog sends back with its next save
+}
+
+/// Acceptance letters, one row per letter, written BEFORE the email is sent (so a letter can never reach a family
+/// without a record) and never changed afterwards except for the marks below. `sentAt` is set once the mail provider
+/// accepted the email; a row without it is a send that was not confirmed (the provider did not answer): it may have
+/// reached the family. A send the provider refused leaves no row. `number` counts an application's letters from 1.
+/// The row's id is the idempotency key of its email, so sending the same row again within a day sends nothing twice.
+model AcceptanceLetter {
+  id            String      @id @default(cuid())
+  applicationId String
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  number        Int
+  createdAt     DateTime    @default(now())
+  sentAt        DateTime?
+  sentTo        String // comma-separated recipients
+  sentBy        String? // admin name
+  subject       String
+  body          String      @db.Text // exactly what was emailed
+  scholarship   String      @default("") // what it said about the scholarship: "" (nothing), "AWARD", "AMOUNT:2000:USD", "PERCENT:20"
+  resendId      String? // the mail provider's id of the email, to match a bounce report (src/app/api/webhooks/resend)
+  bouncedAt     DateTime?
+  bouncedTo     String?
+
+  @@unique([applicationId, number])
+  @@index([resendId])
 }
 
 model ApplicationStep {
