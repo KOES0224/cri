@@ -933,8 +933,13 @@ export const en = {
     eyebrow: "CRI admissions interview",
     title: "Choose your interview time",
     bookedTitle: "Your interview is booked",
-    intro: (name: string, program: string) => `Congratulations${name ? `, ${name}` : ""}: your application to ${program} has passed our first review. Please choose a time for a short online interview.`,
-    bookedIntro: (program: string) => `Your admissions interview for ${program}.`,
+    /**
+     * `course`: the course with the CRI program it belongs to (courseLabel in src/lib/admission-offer.ts: "the Oxford
+     * Psychology course of the CRI Winter Online Research Program"), never the bare title.
+     * `zoom`: every time offered will be held on Zoom (decided on the server); otherwise the neutral "online interview".
+     */
+    intro: (name: string, course: string, zoom = false) => `Congratulations${name ? `, ${name}` : ""}: your application to ${course} has passed our first review. Please choose a time for a short online interview${zoom ? " on Zoom" : ""}.`,
+    bookedIntro: (course: string) => `Your admissions interview for ${course}.`,
     /** The time zone picker above the times (it starts with the device's zone; Korea time on the server). */
     zoneLabel: "Times shown in",
     zoneHint: "We start with your device's time zone; you can pick another. When it is not Korea time, the Korea time is shown under each time.",
@@ -969,6 +974,8 @@ export const en = {
     changeUntil: "You can change or cancel this time on this page until 6 hours before the interview.",
     tooLateToChange: "The interview starts within 6 hours, so it can no longer be changed here. Please contact admissions.",
     tips: "Please join a few minutes early from a quiet place.",
+    /** Added to the tips when the booked time's link is a Zoom link (one shared room with a waiting room). */
+    zoomName: "Please join Zoom under the student's name.",
     contact: "Questions? Contact admissions",
     states: {
       invalid: { title: "This link is not valid", body: "Please check that you opened the whole link from our email, or contact admissions." },

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifySvixSignature } from "@/lib/svix";
 import { recordMarketingConsent, type RecordResult } from "@/lib/marketing-consent";
+import { markLetterBounced } from "@/lib/admission-offers";
 
 /**
  * Resend webhook (dashboard → Webhooks → https://criglobal.org/api/webhooks/resend) with RESEND_WEBHOOK_SECRET set in Vercel.
@@ -10,10 +11,15 @@ import { recordMarketingConsent, type RecordResult } from "@/lib/marketing-conse
  * advertising-email consent (src/lib/marketing-consent.ts) and sends the result notice the law asks for; a spam complaint
  * withdraws it without a notice (Resend suppresses complainers). A withdrawal that could not be stored is answered with
  * 500, so Resend delivers the event again; every write here is idempotent, so a repeat is safe.
+ * A bounce of an acceptance letter (matched by the email id Resend gave when it was sent) is marked on that letter, so
+ * the Applications list shows it instead of "emailed" (src/lib/admission-offers.ts).
  */
 export const dynamic = "force-dynamic";
 
-type Event = { type?: string; data?: { email?: string; unsubscribed?: boolean; to?: string[] | string; bounce?: { type?: string } } };
+/** A bounce the provider will try again (a full mailbox, a busy server): its pages call it "Transient" in one place and "Temporary" in another. */
+const SOFT_BOUNCE = /^(transient|temporary)$/i;
+
+type Event = { type?: string; data?: { email_id?: string; email?: string; unsubscribed?: boolean; to?: string[] | string; bounce?: { type?: string } } };
 
 export async function POST(request: Request) {
   const secret = process.env.RESEND_WEBHOOK_SECRET;
@@ -33,7 +39,8 @@ export async function POST(request: Request) {
   } else if (event.type === "email.complained") {
     await prisma.contact.updateMany({ where: { OR: [{ email: { in: emails } }, { parentEmail: { in: emails } }], emailOptOutAt: null }, data: { emailOptOutAt: now } });
     for (const email of emails) withdrawals.push(await recordMarketingConsent({ email, choices: { EMAIL: false }, source: "RESEND_COMPLAINT" }));
-  } else if (event.type === "email.bounced" && event.data?.bounce?.type !== "Transient") {
+  } else if (event.type === "email.bounced" && !SOFT_BOUNCE.test(String(event.data?.bounce?.type ?? ""))) {
+    if (typeof event.data?.email_id === "string") await markLetterBounced(event.data.email_id, emails, now);
     await prisma.contact.updateMany({ where: { email: { in: emails }, emailBouncedAt: null }, data: { emailBouncedAt: now } });
     const parents = await prisma.contact.findMany({ where: { parentEmail: { in: emails } }, select: { id: true, pinnedNote: true } });
     for (const p of parents) if (!p.pinnedNote?.includes("Parent email bounced")) await prisma.contact.update({ where: { id: p.id }, data: { pinnedNote: [p.pinnedNote, `Parent email bounced (${now.toISOString().slice(0, 10)})`].filter(Boolean).join("\n") } });

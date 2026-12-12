@@ -9,16 +9,31 @@ import { KAKAO_CHANNEL_ADD_URL, KAKAO_CHANNEL_CHAT_URL } from './webinar';
  * AUTH_EMAIL_FROM is missing, or the provider fails, we log and return { sent: false } so a
  * saved lead or paid application is never rolled back because a notification could not go out.
  */
-const ADMISSIONS_INBOX = process.env.ADMISSIONS_NOTIFY_EMAIL || 'support@cri.kr';
+const ADMISSIONS_INBOX = process.env.ADMISSIONS_NOTIFY_EMAIL?.trim() || 'support@cri.kr';
 const SITE_URL = (process.env.NEXTAUTH_URL || 'https://criglobal.org').replace(/\/$/, '');
 
 export type MailAttachment = { filename: string; content: string | Buffer; contentType?: string };
-export type Mail = { to: string | string[]; subject: string; text: string; replyTo?: string; /** Resend drops a repeat with the same key within 24 h. */ idempotencyKey?: string; attachments?: MailAttachment[] };
+export type Mail = {
+  to: string | string[]; subject: string; text: string; replyTo?: string;
+  /** Resend drops a repeat with the same key within 24 h. */
+  idempotencyKey?: string;
+  attachments?: MailAttachment[];
+  /** Only for the admin "Email sender" test (src/app/actions/mailSettings.ts): try a sender other than AUTH_EMAIL_FROM. */
+  from?: string;
+};
+/**
+ * `id`: the provider's id of the accepted email. `uncertain`: the request failed on the way (no answer from the
+ * provider), so the email may or may not have gone out; without it a `sent: false` means it definitely did not.
+ */
+export type MailResult = { sent: boolean; error?: string; id?: string; uncertain?: boolean };
 export const ADMISSIONS_EMAIL = ADMISSIONS_INBOX;
 export const SITE_ORIGIN = SITE_URL;
 
-function configured() {
-  return Boolean(process.env.RESEND_API_KEY && process.env.AUTH_EMAIL_FROM);
+/** The sender as set in the environment, without stray spaces or line breaks around it (a pasted value often has one). */
+const siteSender = () => process.env.AUTH_EMAIL_FROM?.trim() || "";
+
+function configured(from?: string) {
+  return Boolean(process.env.RESEND_API_KEY?.trim() && (from || siteSender()));
 }
 
 function validEmail(value: unknown): value is string {
@@ -26,31 +41,39 @@ function validEmail(value: unknown): value is string {
 }
 
 /** Sends one plain-text email through Resend (best effort; never throws). Feature modules build their own mails on this. */
-export async function sendEmail(mail: Mail): Promise<{ sent: boolean; error?: string }> {
+export async function sendEmail(mail: Mail): Promise<MailResult> {
   return send(mail);
 }
 
-async function send(mail: Mail): Promise<{ sent: boolean; error?: string }> {
+async function send(mail: Mail): Promise<MailResult> {
   const recipients = (Array.isArray(mail.to) ? mail.to : [mail.to]).filter(validEmail);
   if (recipients.length === 0) return { sent: false, error: 'no valid recipient' };
-  if (!configured()) {
+  if (!configured(mail.from)) {
     console.warn(`[notify] email not configured; skipped "${mail.subject}" to ${recipients.join(', ')}`);
     return { sent: false, error: 'not configured' };
   }
   try {
     const response = await new Resend(process.env.RESEND_API_KEY).emails.send({
-      from: process.env.AUTH_EMAIL_FROM!,
+      from: mail.from || siteSender(),
       to: recipients,
       subject: mail.subject,
       text: mail.text,
       replyTo: validEmail(mail.replyTo) ? mail.replyTo : undefined,
       ...(mail.attachments?.length ? { attachments: mail.attachments.map((a) => ({ filename: a.filename, content: a.content, ...(a.contentType ? { contentType: a.contentType } : {}) })) } : {}),
     }, mail.idempotencyKey ? { idempotencyKey: mail.idempotencyKey } : undefined);
-    if (response.error) { console.error('[notify] provider error:', response.error.message); return { sent: false, error: response.error.message }; }
-    return { sent: true };
+    if (response.error) {
+      console.error('[notify] provider error:', response.error.message);
+      // The SDK does not throw: a request that never reached the provider, a cut-off answer or a failure on the
+      // provider's side comes back as an error object too. Those say nothing about whether the email went out; only
+      // a refusal by the provider itself (4xx: unverified sender, quota, bad address) is certain.
+      const failure = response.error as { name?: string; statusCode?: number | null; message: string };
+      const uncertain = failure.name === 'application_error' || failure.name === 'internal_server_error' || failure.name === 'concurrent_idempotent_requests' || failure.statusCode == null || failure.statusCode >= 500;
+      return { sent: false, error: failure.message, ...(uncertain ? { uncertain: true } : {}) };
+    }
+    return { sent: true, id: response.data?.id };
   } catch (error) {
     console.error('[notify] send failed:', error instanceof Error ? error.message : error);
-    return { sent: false, error: 'send failed' };
+    return { sent: false, error: 'send failed', uncertain: true };
   }
 }
 

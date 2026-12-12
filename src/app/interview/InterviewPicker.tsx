@@ -6,6 +6,7 @@ import { CalendarCheck, CalendarPlus, CheckCircle2, Globe2, Video } from "lucide
 import { bookInterviewTime, cancelInterviewTime } from "@/app/actions/interviews";
 import { getDictionary, type Locale } from "@/i18n/config";
 import { APPLICANT_INTERVIEW_ZONE, useTimeZonePreference } from "@/lib/time-zone-preference";
+import { isZoomUrl } from "@/lib/interview-meeting";
 import { KOREA_TIME_ZONE, choiceFor, clocksChangeOver, dateKeyIn, formatDayIn, formatRangeIn, formatSlotIn, formatTimeIn, sameClockAsKorea, sameTimeZone, zoneChoices, zoneName, zoneShort } from "@/lib/time-zones";
 
 type Slot = { id: string; startsAt: string; endsAt: string };
@@ -21,8 +22,11 @@ type Flash = "booked" | "moved" | "cancelled" | null;
  * time and the page switches right after it loads. The zone picked is sent with the booking: the emails then give
  * the time in it too. The zone names (EST or EDT …) are those of the booked time, or of the times listed; when the
  * clocks change between those, each day heading names its own.
+ * `zoom`: every time that can be booked here will be held on Zoom (decided on the server; the times' links never
+ * reach this page), so the intro may say so. The booked time shows its link, and with a Zoom link the request to
+ * join under the student's name, as the confirmation email does.
  */
-export default function InterviewPicker({ inviteRef, locale, firstName, programTitle, booking, slots }: { inviteRef: string; locale: Locale; firstName: string; programTitle: string; booking: Booking | null; slots: Slot[] }) {
+export default function InterviewPicker({ inviteRef, locale, firstName, course, booking, slots, zoom = false }: { inviteRef: string; locale: Locale; firstName: string; course: string; booking: Booking | null; slots: Slot[]; zoom?: boolean }) {
   const t = getDictionary(locale).interview;
   const router = useRouter();
   const { zone, device, setZone } = useTimeZonePreference(APPLICANT_INTERVIEW_ZONE, "device");
@@ -130,7 +134,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
     const korea = koreaFull(booking);
     return <>
       <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{t.bookedTitle}</h1>
-      <p className="mt-2 text-slate-600">{t.bookedIntro(programTitle)}</p>
+      <p className="mt-2 text-slate-600">{t.bookedIntro(course)}</p>
       {flashBox(!booking.rebookable)}
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         {zonePicker}
@@ -151,7 +155,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
           {booking.changeable && <button type="button" onClick={() => void cancel()} disabled={busy !== null} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50">{busy === "cancel" ? t.cancelling : t.cancelBooking}</button>}
         </div>
         <p className="mt-4 text-sm text-slate-500">{booking.changeable ? t.changeUntil : t.tooLateToChange}</p>
-        <p className="mt-1 text-sm text-slate-500">{t.tips}</p>
+        <p className="mt-1 text-sm text-slate-500">{t.tips}{isZoomUrl(booking.meetingLink) ? ` ${t.zoomName}` : ""}</p>
         {errorBox}
       </section>
     </>;
@@ -171,7 +175,7 @@ export default function InterviewPicker({ inviteRef, locale, firstName, programT
 
   return <>
     <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-900">{changing ? t.change : t.title}</h1>
-    {!changing && <p className="mt-2 text-slate-600">{t.intro(firstName, programTitle)}</p>}
+    {!changing && <p className="mt-2 text-slate-600">{t.intro(firstName, course, zoom)}</p>}
     {flashBox()}
     <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
       {slots.length === 0 ? <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-700">{t.noOtherTimes}</p> : <>

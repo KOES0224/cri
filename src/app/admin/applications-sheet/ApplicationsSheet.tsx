@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronUp, Columns3, Download, ExternalLink, Loader2, Rows3, Search, Trash2, X } from "lucide-react";
+import { ArrowUpDown, Award, Check, ChevronDown, ChevronUp, Columns3, Download, ExternalLink, Loader2, Mail, Rows3, Search, Trash2, X } from "lucide-react";
 import { deleteApplication, passScreeningAndSendInvite, setApplicationStep, updateApplicationProcessingFields } from "@/app/actions/adminApplications";
 import OfferTimesDialog, { type OfferAction, type OfferResult } from "@/app/dashboard/applications-admin/OfferTimesDialog";
+import AcceptanceDialog, { type AcceptanceChange } from "@/app/dashboard/applications-admin/AcceptanceDialog";
 import { PIPELINE_STEPS, STEP_META, isPipelineStep, stepFields, stepOf, type PipelineStep } from "@/lib/application-pipeline";
 import { applicationLabels } from "@/lib/application-validation";
+import { letterStateText, scholarshipText } from "@/lib/admission-offer-view";
 import type { SheetRow } from "@/lib/admin-sheet";
 import { formatKST } from "@/lib/formatKST";
 import { csvDocument } from "@/lib/csv";
@@ -15,22 +17,48 @@ import { csvDocument } from "@/lib/csv";
  * - One fixed-layout table: every cell clips its own content (no text runs into the next column).
  * - Column widths are dragged on the header edge; row height is a three-way switch (1 line / 3 lines / full).
  * - Clicking a read-only cell opens the whole record in a side panel with the clicked field in view.
+ * - The Applicant column names the account that applied. When the form names a different student (a parent or an
+ *   agency applied), a "Student: …" line under it tells siblings apart, and the dialogs, confirms and notes name the
+ *   student.
  * - Pipeline fields (final course, step, dates, comments) are edited in place. The step is one select (Applied →
  *   Passed screening → Interview done → Passed interview → Enrolled / Not accepted) saved through the same workflow as
- *   the admin list (src/lib/application-pipeline.ts). Applied → Passed screening opens the same "Interview times"
- *   dialog as "Pass screening & send interview link" on the list (tick the times to offer, then email or copy the
- *   link; or move without a link); the Interview column shows the link, its open offered times and the booking.
+ *   the admin list (src/lib/application-pipeline.ts). Two choices open a dialog instead of saving at once, and the row
+ *   stays where it is until the dialog has done its work:
+ *   · Applied → Passed screening: the same "Interview times" dialog as "Pass screening & send interview link" on the
+ *     list (tick the times to offer, then email or copy the link; or move without a link). The Interview column shows
+ *     the link, its open offered times and the booking.
+ *   · Passed interview, from any step but Enrolled (that move is refused): the same "Acceptance letter" dialog as on the list (AcceptanceDialog.tsx): the
+ *     scholarship, the exact email, then "Accept & email the letter" or "Accept without emailing". The sheet never
+ *     moves a row to Passed interview, and never emails an acceptance letter, any other way.
+ *   Taking a row out of Passed interview after its letter was emailed asks first (the server finds the letter, so a
+ *   row that is out of date here cannot skip the question). Enrolled chosen from another step says that no letter
+ *   goes out on that path.
+ * - Scholarship and Acceptance letter (after Step) say what was decided and emailed, as one line of text, so they
+ *   sort, reach the side panel and are exported. On Interview done, Passed interview and Enrolled rows the two cells
+ *   are buttons that open the "Acceptance letter" dialog for the row: to accept, to email the letter (again) or to
+ *   correct the scholarship. On the other steps they are text.
  * - Dates are Korea-time days. A booked interview sets the interview date itself, so that cell is read-only then.
  * - Export CSV writes the filtered rows with every column, UTF-8 with BOM so Excel and Google Sheets read Korean.
  * Preferences (widths, hidden columns, row height) persist in localStorage.
  */
 
 type RowMode = "compact" | "cozy" | "full";
-type Kind = "text" | "date" | "step" | "course" | "textarea" | "applicant" | "resume" | "fee" | "interview" | "actions";
+type Kind = "text" | "date" | "step" | "acceptance" | "course" | "textarea" | "applicant" | "resume" | "fee" | "interview" | "actions";
 type Column = { key: string; label: string; width: number; kind: Kind; sticky?: boolean; get: (r: SheetRow) => string };
 
 const STEP_TEXT: Record<PipelineStep, string> = { APPLIED: "text-slate-700", SCREENED: "text-blue-700", INTERVIEWED: "text-violet-700", OFFERED: "text-amber-700", ENROLLED: "text-emerald-700", NOT_ACCEPTED: "text-rose-600" };
 const rowStep = (r: SheetRow) => stepOf(r.status, r.stage);
+/** How confirms, notes and dialog titles name a row: the student in the form, else the account that applied. */
+const who = (r: SheetRow) => r.studentName || r.user.name || r.user.email;
+/** The student's name when it is not the account's own (a parent or an agency applied); "" otherwise. */
+const otherStudent = (r: SheetRow) => (r.studentName && r.studentName.toLowerCase() !== (r.user.name || "").trim().toLowerCase() ? r.studentName : "");
+/** The steps on which the Scholarship and Acceptance letter cells open the "Acceptance letter" dialog. */
+const opensAcceptance = (step: PipelineStep) => step === "INTERVIEWED" || step === "OFFERED" || step === "ENROLLED";
+/** Rose: the last letter did not reach the family (refused or bounced). Amber: something to settle. Grey: unreadable. */
+const acceptanceTone = (key: string, r: SheetRow) => (!r.offer.available ? "text-slate-500" : key !== "acceptanceLetter" ? "text-slate-700" : r.offer.failure || r.offer.bouncedTo ? "text-rose-700" : r.offer.unconfirmed || r.offer.letterSaid !== null ? "text-amber-700" : "text-slate-700");
+// The Enrolled confirm: the sentences of the Applications list, with the second one pointing at this sheet's cell.
+const ENROLL_CONFIRM = "Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.";
+const ENROLL_NO_LETTER = " No acceptance letter is emailed on this step: click the row’s “Acceptance letter” cell afterwards if the family should get one.";
 const PREFS_KEY = "cri.admin.sheet.v1";
 const MIN_WIDTH = 72;
 /** Form fields in the order admissions reads them; anything else the form ever stored is appended after. */
@@ -56,6 +84,15 @@ const interviewText = (r: SheetRow) => {
   if (r.interview.link === "emailed") return `Link emailed ${r.interview.linkSentAt ? formatKST(r.interview.linkSentAt, "yyyy-MM-dd") : ""} · not booked${offered}`;
   return r.interview.link === "made" ? `Link made, not emailed${offered}` : "No link sent";
 };
+/**
+ * The interview part of a row whose step moved away from `from`, as the interview rules leave it on the server
+ * (src/lib/interview-rules.ts): the scheduling links stop when it leaves Passed screening; `freed`: its booked time
+ * was released (not started yet) or detached (ended, on coming back to Passed screening), which also clears the date.
+ */
+const interviewAfterMove = (r: SheetRow, from: PipelineStep, freed: boolean): Pick<SheetRow, "interview"> & Partial<Pick<SheetRow, "interviewDate">> => ({
+  ...(freed ? { interviewDate: null } : {}),
+  interview: from === "SCREENED" ? { slot: freed ? null : r.interview.slot, link: null, linkSentAt: null, offered: 0, offeredOpen: 0 } : { ...r.interview, slot: freed ? null : r.interview.slot },
+});
 const fee = (r: SheetRow) => {
   const p = (r.form.payment && typeof r.form.payment === "object" ? r.form.payment : {}) as Record<string, unknown>;
   if (!p.feeStatus && !p.amount) return "";
@@ -74,6 +111,8 @@ function buildColumns(rows: SheetRow[]): Column[] {
     { key: "program", label: "Program", width: 240, kind: "text", get: (r) => r.program.title },
     { key: "finalRegisteredCourse", label: "Final course", width: 220, kind: "course", get: (r) => r.finalRegisteredCourse || "" },
     { key: "step", label: "Step", width: 170, kind: "step", get: (r) => STEP_META[rowStep(r)].label },
+    { key: "scholarship", label: "Scholarship", width: 180, kind: "acceptance", get: (r) => scholarshipText(r.offer) },
+    { key: "acceptanceLetter", label: "Acceptance letter", width: 260, kind: "acceptance", get: (r) => letterStateText(r.offer, rowStep(r)) },
     { key: "interview", label: "Interview", width: 220, kind: "interview", get: interviewText },
     { key: "interviewDate", label: "Interview date", width: 150, kind: "date", get: (r) => bookedTime(r) || kstDay(r.interviewDate) },
     { key: "paymentDeadline", label: "Payment deadline", width: 150, kind: "date", get: (r) => kstDay(r.paymentDeadline) },
@@ -159,6 +198,10 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveNote, setSaveNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [offerRow, setOfferRow] = useState<SheetRow | null>(null);
+  // The "Acceptance letter" dialog (AcceptanceDialog.tsx), held here with the row as it was when the dialog opened:
+  // choosing Passed interview in the Step select opens it instead of saving, and so do the row's Scholarship and
+  // Acceptance letter cells. No row becomes Passed interview, and no acceptance letter is emailed, without it.
+  const [acceptRow, setAcceptRow] = useState<SheetRow | null>(null);
   const save = useCallback(async (row: SheetRow, field: "finalRegisteredCourse" | "interviewDate" | "paymentDeadline" | "interviewComments" | "generalComments", value: string) => {
     if (saving[row.id]) return;
     const payload = field === "interviewDate" || field === "paymentDeadline" ? { [field]: value ? new Date(value) : null } : { [field]: value };
@@ -181,29 +224,44 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
 
   /**
    * The step select: one status/stage pair through the shared workflow. Enrolled asks for the registration check; a
-   * move that frees a booked interview names it first; Applied → Passed screening opens the "Interview times" dialog.
+   * move that frees a booked interview names it first; Applied → Passed screening opens the "Interview times" dialog
+   * and Passed interview the "Acceptance letter" dialog (neither saves here); taking a row out of Passed interview
+   * after its acceptance letter was emailed asks before it is done.
    */
   const saveStep = useCallback(async (row: SheetRow, value: string) => {
     if (saving[row.id] || !isPipelineStep(value) || value === rowStep(row)) return;
     const from = rowStep(row);
-    const name = row.user.name || row.user.email;
     // The dialog moves the row (with a link offering the ticked times, or without one); until then it stays at Applied.
     if (from === "APPLIED" && value === "SCREENED") { setOfferRow(row); return; }
     const enrollment = value === "ENROLLED";
-    if (enrollment && !window.confirm("Mark as Enrolled? Confirm that admission, tuition arrangements and registration have been verified. The application fee is separate.")) return;
+    if (enrollment && !window.confirm(ENROLL_CONFIRM + (from === "OFFERED" || row.offer.letterSentAt ? "" : ENROLL_NO_LETTER))) return;
     const slot = row.interview.slot;
     const upcoming = Boolean(slot && new Date(slot.startsAt).getTime() > Date.now());
-    if (upcoming && value !== "SCREENED" && !window.confirm(`${name} has an interview booked for ${bookedTime(row)}. Moving to ${STEP_META[value].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about it. Continue?`)) return;
+    if (upcoming && value !== "SCREENED" && !window.confirm(`${who(row)} has an interview booked for ${bookedTime(row)}. Moving to ${STEP_META[value].label} frees that time, deletes its calendar event and switches the scheduling link off. We do not email the applicant about the freed time. Continue?`)) return;
+    // Accepting is done in the "Acceptance letter" dialog (scholarship, preview, then the letter or no email), which
+    // moves the row itself; until then it stays where it is.
+    // (An enrolled student cannot go back to Passed interview: that choice goes to the server, which says why.)
+    if (value === "OFFERED" && from !== "ENROLLED") { setAcceptRow(row); return; }
     const previous = row;
     setSaving((s) => ({ ...s, [row.id]: true }));
     setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, ...stepFields(value) } : r)));
     try {
-      const result = await setApplicationStep(row.id, value, row.updatedAt, enrollment);
+      let result = await setApplicationStep(row.id, value, row.updatedAt, enrollment);
+      // The server found an emailed acceptance letter (also when this sheet did not know of one): ask, then repeat.
+      if (!result.success && "letterEmailed" in result && result.letterEmailed) {
+        if (!window.confirm(`${result.error}\n\nThe letter stays on record; the family is not told by this change. Move to ${STEP_META[value].label}?`)) {
+          // Declined: the row goes back to Passed interview and nothing is said.
+          setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
+          return;
+        }
+        result = await setApplicationStep(row.id, value, row.updatedAt, enrollment, true);
+      }
       if (!result.success) throw new Error(result.error || "Could not save.");
+      const { updatedAt, status, stage } = result;
       // What the interview rules did on the server (src/lib/interview-rules.ts): links stop when leaving Passed
       // screening, a booked time that has not started is freed, an ended one is detached when coming back.
       const freed = (upcoming && value !== "SCREENED") || (value === "SCREENED" && Boolean(slot) && new Date(slot!.endsAt).getTime() <= Date.now());
-      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt: result.updatedAt, status: result.status, stage: result.stage, ...(freed ? { interviewDate: null } : {}), interview: from === "SCREENED" ? { slot: freed ? null : r.interview.slot, link: null, linkSentAt: null, offered: 0, offeredOpen: 0 } : { ...r.interview, slot: freed ? null : r.interview.slot } } : r)));
+      setRows((rs) => rs.map((r) => (r.id === row.id ? { ...r, updatedAt, status, stage, ...interviewAfterMove(r, from, freed) } : r)));
       setSaveNote({ text: "Saved", ok: true });
     } catch (error) {
       setRows((rs) => rs.map((r) => (r.id === row.id ? previous : r)));
@@ -213,12 +271,31 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
     }
   }, [saving]);
 
+  /**
+   * What the "Acceptance letter" dialog reports (its onChanged), put into the row as it is in state now, field by
+   * field: the step and the concurrency token when it accepted, and the scholarship and letter state it read again.
+   * Nothing else on the row is touched, and a row whose step moved gets what the interview rules did, as in saveStep.
+   * (The dialog's actions also refresh this page from the server, which brings the same values.)
+   */
+  const applyAcceptance = (id: string, change: AcceptanceChange) => {
+    const now = Date.now();
+    setRows((rs) => rs.map((r) => {
+      if (r.id !== id) return r;
+      const next: SheetRow = { ...r, status: change.status || r.status, stage: change.stage || r.stage, updatedAt: change.updatedAt || r.updatedAt, offer: change.offer || r.offer };
+      const from = rowStep(r), to = rowStep(next);
+      if (to === from) return next;
+      const slot = r.interview.slot;
+      const freed = Boolean(slot) && (to === "SCREENED" ? new Date(slot!.endsAt).getTime() <= now : new Date(slot!.startsAt).getTime() > now);
+      return { ...next, ...interviewAfterMove(r, from, freed) };
+    }));
+  };
+
   // Applied → Passed screening: the "Interview times" dialog (shared with Applications) for `offerRow`.
   const markSaving = (id: string, on: boolean) => setSaving((s) => { const n = { ...s }; if (on) n[id] = true; else delete n[id]; return n; });
   const submitOffer = async (action: OfferAction, slotIds: string[], timeZone: string): Promise<OfferResult> => {
     const row = offerRow;
     if (!row) return { ok: false, error: "Close this window and try again." };
-    const name = row.user.name || row.user.email;
+    const name = who(row);
     markSaving(row.id, true);
     try {
       const result = await passScreeningAndSendInvite(row.id, row.updatedAt, slotIds, { email: action === "email", timeZone });
@@ -252,7 +329,7 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   };
 
   const remove = async (row: SheetRow) => {
-    if (!window.confirm(`Delete the application of ${row.user.name || row.user.email}? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete the application of ${who(row)}? This cannot be undone.`)) return;
     const kept = rows;
     setRows((rs) => rs.filter((r) => r.id !== row.id));
     const result = await deleteApplication(row.id);
@@ -263,12 +340,18 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
   const [detail, setDetail] = useState<{ id: string; key: string } | null>(null);
   const detailRow = detail ? rows.find((r) => r.id === detail.id) : null;
   useEffect(() => {
-    if (!detail) return;
+    if (detail) document.getElementById(`detail-${detail.key}`)?.scrollIntoView({ block: "center" });
+  }, [detail]);
+  // Escape closes the panel, but not while a dialog is open over it: both listen on the window, and that Escape
+  // belongs to the dialog alone (the panel stays as it was behind it).
+  const panelOpen = Boolean(detail);
+  const dialogOpen = Boolean(offerRow || acceptRow);
+  useEffect(() => {
+    if (!panelOpen || dialogOpen) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDetail(null); };
     window.addEventListener("keydown", onKey);
-    document.getElementById(`detail-${detail.key}`)?.scrollIntoView({ block: "center" });
     return () => window.removeEventListener("keydown", onKey);
-  }, [detail]);
+  }, [panelOpen, dialogOpen]);
 
   const [showColumns, setShowColumns] = useState(false);
 
@@ -370,8 +453,18 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
                     const stickyStyle = c.sticky ? { left: stickyLeft[c.key] } : undefined;
                     const cellClass = `border-b border-r border-slate-200 p-0 align-top ${c.sticky ? "sticky z-10 bg-white group-hover:bg-blue-50" : "group-hover:bg-blue-50/20"}`;
                     if (c.kind === "actions") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => void remove(r)} title="Delete application" className="flex h-full w-full items-start justify-center px-2 py-2 text-slate-300 hover:text-red-600"><Trash2 className="h-4 w-4" /></button></td>;
-                    if (c.kind === "applicant") return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => setDetail({ id: r.id, key: "applicant" })} className="block w-full overflow-hidden px-2 py-1.5 text-left hover:bg-blue-50"><div className="truncate font-semibold text-slate-900">{r.user.name || "—"}</div><div className="truncate text-[11px] text-slate-500">{r.user.email}</div></button></td>;
+                    if (c.kind === "applicant") { const student = otherStudent(r); return <td key={c.key} style={stickyStyle} className={cellClass}><button type="button" onClick={() => setDetail({ id: r.id, key: "applicant" })} className="block w-full overflow-hidden px-2 py-1.5 text-left hover:bg-blue-50"><div className="truncate font-semibold text-slate-900">{r.user.name || "—"}</div>{student && <div className="truncate text-[11px] font-medium text-slate-700">Student: {student}</div>}<div className="truncate text-[11px] text-slate-500">{r.user.email}</div></button></td>; }
                     if (c.kind === "step") { const step = rowStep(r); return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={step} onChange={(e) => void saveStep(r, e.target.value)} aria-label={`Step for ${r.user.name || r.user.email}`} className={`${inputClass} font-bold ${STEP_TEXT[step]}`}>{PIPELINE_STEPS.map((s) => <option key={s} value={s}>{STEP_META[s].label}</option>)}</select></td>; }
+                    if (c.kind === "acceptance") {
+                      // Scholarship / Acceptance letter: one line, the same text as the side panel and the CSV; a button
+                      // on the steps where the "Acceptance letter" dialog has work to do, plain text on the others.
+                      const step = rowStep(r), text = c.get(r), tone = acceptanceTone(c.key, r);
+                      const shown = text || <span className="text-slate-300">—</span>;
+                      if (!opensAcceptance(step)) return <td key={c.key} className={cellClass}><span title={text || undefined} className={`block truncate px-2 py-1.5 text-[13px] ${tone}`}>{shown}</span></td>;
+                      const action = step === "INTERVIEWED" ? "Accept & send letter" : "Letter & scholarship";
+                      const Icon = c.key === "scholarship" ? Award : Mail;
+                      return <td key={c.key} className={cellClass}><button type="button" disabled={!!saving[r.id]} onClick={() => setAcceptRow(r)} title={`${text ? `${text}\n` : ""}${action}: opens the “Acceptance letter” window`} aria-label={`${c.label} for ${who(r)}: ${text || "none"}. ${action}`} className={`flex w-full items-center gap-1.5 overflow-hidden px-2 py-1.5 text-left enabled:hover:bg-blue-50 ${tone}`}><span className="min-w-0 flex-1 truncate">{shown}</span><Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" /></button></td>;
+                    }
                     if (c.kind === "course") return <td key={c.key} className={cellClass}><select disabled={!!saving[r.id]} value={r.finalRegisteredCourse || ""} onChange={(e) => void save(r, "finalRegisteredCourse", e.target.value)} className={inputClass}><option value="">—</option>{programs.map((p) => <option key={p} value={p}>{p}</option>)}</select></td>;
                     if (c.kind === "date") {
                       const field = c.key as "interviewDate" | "paymentDeadline";
@@ -426,11 +519,23 @@ export default function ApplicationsSheet({ rows: initialRows, programs }: { row
         <OfferTimesDialog
           key={offerRow.id}
           applicationId={offerRow.id}
-          studentName={offerRow.user.name || offerRow.user.email}
+          studentName={who(offerRow)}
           movesStep
           onSubmit={submitOffer}
           onSkip={moveWithoutLink}
           onClose={() => setOfferRow(null)}
+        />
+      )}
+      {acceptRow && (
+        <AcceptanceDialog
+          key={acceptRow.id}
+          applicationId={acceptRow.id}
+          studentName={who(acceptRow)}
+          rowUpdatedAt={acceptRow.updatedAt}
+          rowAccepted={["OFFERED", "ENROLLED"].includes(rowStep(acceptRow))}
+          onChanged={(change) => applyAcceptance(acceptRow.id, change)}
+          onNotice={setSaveNote}
+          onClose={() => setAcceptRow(null)}
         />
       )}
       {saving && Object.keys(saving).length > 0 && <div className="pointer-events-none fixed bottom-4 right-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving…</div>}

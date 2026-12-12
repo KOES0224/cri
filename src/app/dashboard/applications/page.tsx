@@ -9,7 +9,9 @@ import ParentLayout from "../_components/ParentLayout";
 import { canApply } from "@/lib/applicant";
 import { prisma } from "@/lib/prisma";
 import { APPLICANT_STEP_TEXT, stepOf } from "@/lib/application-pipeline";
-import { applicantInterviewView, interviewInfoFor } from "@/lib/interviews";
+import { applicantInterviewView, interviewInfoFor, parseApplicationForm } from "@/lib/interviews";
+import { applicationsWithPortalLetter } from "@/lib/admission-offers";
+import { LETTER_LINK_TEXT, acceptancePath, letterLinkName } from "@/app/acceptance/letter-view";
 import InterviewNotice from "./InterviewNotice";
 
 const BADGE: Record<(typeof APPLICANT_STEP_TEXT)[keyof typeof APPLICANT_STEP_TEXT]["tone"], string> = {
@@ -40,6 +42,11 @@ export default async function ApplicationsPage() {
   });
 
   const interviews = await interviewInfoFor(applications.map(app => app.id));
+  // Accepted applications (Passed interview, Enrolled) whose acceptance letter the family may read again: asked once
+  // for the whole list. Fail-soft: when the letters cannot be read, the list simply shows no link. Nothing about a
+  // scholarship is read or shown on this page; it appears only in the letter itself.
+  const accepted = applications.filter(app => { const step = stepOf(app.status, app.stage); return step === "OFFERED" || step === "ENROLLED"; });
+  const withLetter = await applicationsWithPortalLetter(accepted.map(app => app.id));
   const drafts = await prisma.applicationDraft.findMany({where:{userId:session.user.id},orderBy:{updatedAt:'desc'}});
   const draftPrograms = await prisma.program.findMany({where:{id:{in:drafts.map(d=>d.programId)}},select:{id:true,title:true}});
   return (
@@ -71,7 +78,16 @@ export default async function ApplicationsPage() {
            ) : (
              <div className="bg-white shadow-sm rounded-2xl border border-gray-100 overflow-hidden">
                <ul role="list" className="divide-y divide-gray-100">
-                 {applications.map((app) => { const step = stepOf(app.status, app.stage); const text = APPLICANT_STEP_TEXT[step]; return (
+                 {applications.map((app) => { const step = stepOf(app.status, app.stage); const text = APPLICANT_STEP_TEXT[step];
+                   // The letter page checks the reader again by itself; this link only saves the family the search in their inbox.
+                   // A plain <a>, not <Link>: the letter page must open as a full page load, so the advertising and analytics
+                   // tags running on this page never see its address (src/lib/letter-privacy.ts). The student's name stands
+                   // beside the link, not inside it, for the same reason.
+                   const letterFor = letterLinkName(parseApplicationForm(app.content), session.user.name);
+                   const letterLink = (step === "OFFERED" || step === "ENROLLED") && withLetter.has(app.id)
+                     ? <span><a href={acceptancePath(app.id)} className="font-medium underline">{LETTER_LINK_TEXT}</a>{letterFor && <> ({letterFor})</>}</span>
+                     : null;
+                   return (
                    <li key={app.id} className="p-6">
                      <div className="flex flex-col md:flex-row md:items-center justify-between mb-6">
                        <div>
@@ -85,7 +101,9 @@ export default async function ApplicationsPage() {
                        </div>
                      </div>
 
-                     {step === 'OFFERED' && <p className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">{text.detail} <Link href="/dashboard/messages" className="underline">Open messages</Link></p>}
+                     {/* Passed interview: the sentence, and the letter when one was emailed. (No "Open messages" link any more: the messages page stays locked until enrolment.) */}
+                     {step === 'OFFERED' && <p className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">{text.detail}{letterLink && <> {letterLink}</>}</p>}
+                     {step === 'ENROLLED' && letterLink && <p className="text-sm text-blue-700">{letterLink}</p>}
                      <InterviewNotice step={step} interview={applicantInterviewView(step, interviews.get(app.id))} />
                      {(() => {
                        let submitted: Record<string, unknown> = {};

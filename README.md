@@ -37,8 +37,9 @@ Set these in `.env` locally and in Vercel. Values are never committed.
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob token for admin media uploads (`cri_READ_WRITE_TOKEN` is accepted as an alias). |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` | Google Calendar integration for consultation scheduling. |
 | `NEXT_PUBLIC_TOSS_CLIENT_KEY`, `TOSS_SECRET_KEY` | Toss Payments keys for the application fee checkout. Missing keys fail closed. |
-| `RESEND_API_KEY`, `AUTH_EMAIL_FROM` | Transactional email (password recovery, notifications). `AUTH_EMAIL_FROM` must be a verified sender. |
-| `ADMISSIONS_NOTIFY_EMAIL` | Inbox that receives new-application notifications. |
+| `RESEND_API_KEY`, `AUTH_EMAIL_FROM` | Email through Resend. `AUTH_EMAIL_FROM` is the one sender of every email the site sends (`CRI Admissions <address@domain>`); its domain must be verified in Resend. See `docs/admissions-automation.md` and the dashboard's Settings → Email sender. |
+| `ADMISSIONS_NOTIFY_EMAIL` | Inbox for admissions notices and the Reply-To of emails to families (support@cri.kr when unset). |
+| `INTERVIEW_MEETING_URL` | Optional default meeting link (a Zoom room) for interview times without a link of their own. See `docs/interviews.md`. |
 | `NEXT_PUBLIC_GA_ID`, `NEXT_PUBLIC_META_PIXEL_ID` | Optional analytics IDs; analytics are disabled when unset. |
 | `NEXT_PUBLIC_GTM_ID` | Google Tag Manager container (`GTM-…`), loaded on criglobal.org only. GA4, Google Ads, Kakao and Naver are configured inside it; funnel events are pushed to its dataLayer with a `transaction_id` on one-time conversions. Keep `NEXT_PUBLIC_GA_ID` unset while GA4 lives in GTM, and never add the Meta Pixel as a GTM tag (it is installed in code with the Conversions API). |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google sign-in provider for next-auth. |

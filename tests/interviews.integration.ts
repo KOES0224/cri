@@ -17,12 +17,16 @@ process.env.GOOGLE_CALENDAR_CLIENT_ID = 'test-client';
 process.env.GOOGLE_CALENDAR_CLIENT_SECRET = 'test-secret';
 process.env.GOOGLE_CALENDAR_REFRESH_TOKEN = 'test-refresh';
 delete process.env.GOOGLE_CALENDAR_ID;
+// No default interview link unless a test sets one (withDefaultLink puts the earlier value back).
+delete process.env.INTERVIEW_MEETING_URL;
 
 let session: any = null;
 type Mail = { to: string | string[]; subject: string; text: string; idempotencyKey?: string; attachments?: Array<{ filename: string; content: string }> };
 const mails: Mail[] = [];
 let mailFailure: string | null = null;
-const google = { inserts: [] as any[], patches: [] as any[], deletes: [] as any[], fail: false };
+// `holdNext`: the next event insert waits for this promise (a booking whose calendar step is still running);
+// `held` counts the inserts that have started waiting.
+const google = { inserts: [] as any[], patches: [] as any[], deletes: [] as any[], fail: false, holdNext: null as Promise<void> | null, held: 0 };
 let eventSeq = 0;
 
 // The browser's cookies as next/headers sees them in server actions and route handlers (the scheduling token lives there).
@@ -48,6 +52,9 @@ require.cache[require.resolve('googleapis')] = { exports: { google: {
   calendar: () => ({ events: {
     insert: async (args: any) => {
       if (google.fail) throw new Error('google down');
+      const hold = google.holdNext;
+      google.holdNext = null;
+      if (hold) { google.held++; await hold; }
       google.inserts.push(args);
       const n = ++eventSeq;
       return { data: { id: `evt-${n}`, hangoutLink: `https://meet.google.com/test-${n}`, conferenceData: args.conferenceDataVersion ? { entryPoints: [{ entryPointType: 'video', uri: `https://meet.google.com/test-${n}` }] } : undefined } };
@@ -73,6 +80,10 @@ const { GET: openEmailedLink } = require('../src/app/interview/[token]/route');
 const { GET: openFromDashboard } = require('../src/app/interview/open/[applicationId]/route');
 const { GET: calendarFile } = require('../src/app/interview/calendar/route');
 const { NextRequest } = require('next/server');
+const { isValidElement } = require('react');
+const InterviewPage = require('../src/app/interview/page').default;
+const InterviewPicker = require('../src/app/interview/InterviewPicker').default;
+const { GOOGLE_EMAILS_GUESTS } = require('../src/lib/google-calendar');
 
 const key = randomUUID().replaceAll('-', '').slice(0, 10);
 const adminId = `adm-iv-${key}`;
@@ -88,14 +99,19 @@ const STANDARD_STEPS = [
 
 const emails = (n: number) => ({ account: `iv-${key}-u${n}@example.test`, student: `iv-${key}-s${n}@example.test`, parent: `iv-${key}-p${n}@example.test` });
 
-async function makeApplicant(n: number, programId = programA) {
+/**
+ * `form` overrides what the applicant typed (the student's name, for the tests of how emails print it). The default
+ * name "Test<n> Student" holds a digit: admin screens and notices show it as typed, while emails to the family leave
+ * it out (a letter name has letters only: letterName in src/lib/admission-offer.ts).
+ */
+async function makeApplicant(n: number, programId = programA, form: Record<string, unknown> = {}) {
   const e = emails(n);
   const userId = `iv-${key}-u${n}`;
   await db.user.create({ data: { id: userId, email: e.account, role: 'STUDENT', name: `Account ${n}` } });
   return db.application.create({ data: {
     userId, programId, status: 'PENDING', stage: 'REVIEW',
     // The parent email repeats the student one in upper case once, to check de-duplication.
-    content: JSON.stringify({ studentFirstName: `Test${n}`, studentLastName: 'Student', studentEmail: e.student, parentEmail: n === 2 ? e.student.toUpperCase() : e.parent }),
+    content: JSON.stringify({ studentFirstName: `Test${n}`, studentLastName: 'Student', studentEmail: e.student, parentEmail: n === 2 ? e.student.toUpperCase() : e.parent, ...form }),
     steps: { create: STANDARD_STEPS },
   } });
 }
@@ -215,6 +231,13 @@ test('pass screening emails the offered times; new times keep the link and repla
     assert.ok(en.includes(`- ${formatSlotPlainEn(slot.startsAt, slot.endsAt)}`), 'English list');
   }
   assert.ok(!mail.text.includes(formatSlotPlainEn(t3.startsAt, t3.endsAt)));
+  // No default interview link is set and these times have none: the neutral "online interview", no word of Zoom.
+  assert.ok(ko.includes('다음 단계는 짧은 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).'), ko);
+  assert.ok(en.includes('The next step is a short online interview. These are the times you can choose from (Korea time):'), en);
+  assert.ok(!/zoom/i.test(mail.text));
+  // "No time works" is answered by a person: the family is asked for days and times that do.
+  assert.ok(ko.includes('- 맞는 시간이 없으시면 가능하신 요일과 시간대를 두세 가지 적어 이 메일에 회신해 주세요. 입학팀 담당자가 직접 시간을 조율해 드립니다.'), ko);
+  assert.ok(en.includes('- If none of the times work, reply to this email with two or three days and times that do. A member of the admissions team will arrange a time with you directly.'), en);
   // The applicant's tracker follows: review done, interview in progress.
   const steps = await db.applicationStep.findMany({ where: { applicationId: app.id }, orderBy: { order: 'asc' } });
   assert.deepEqual(steps.map(s => s.status), ['COMPLETED', 'COMPLETED', 'IN_PROGRESS', 'UPCOMING']);
@@ -232,9 +255,15 @@ test('pass screening emails the offered times; new times keep the link and repla
   // Not a second acceptance letter: new times that replace the earlier ones, without the congratulation.
   assert.equal(second.subject, '[CRI] 인터뷰 시간 새로 안내 / New interview times');
   assert.ok(!/축하|Congratulations|passed our first review/.test(second.text), 'no second congratulation');
-  assert.match(second.text, /Test1 Student 학생의 QA Interview Program A 인터뷰 시간을 새로 안내해 드립니다\. 이전에 안내해 드린 시간 대신 아래 시간 가운데/);
+  // "Test1 Student" holds a digit, so the family's email is worded without a name (the name tests are further down).
+  // A CRI interview with the course in brackets: never "<course title> 인터뷰", which is what the university's own interview is called.
+  assert.match(second.text, /\nCRI 입학 인터뷰\(QA Interview Program A 과정\) 시간을 새로 안내해 드립니다\. 이전에 안내해 드린 시간 대신 아래 시간 가운데/);
+  assert.ok(second.text.includes('Here are new times for your CRI admissions interview (QA Interview Program A course). They replace the times we sent before'), second.text);
+  assert.ok(!second.text.includes('Test1'));
   assert.match(second.text, /They replace the times we sent before/);
   assert.ok(second.text.includes(`https://example.test/interview/${token}`));
+  // The follow-ups carry the same "no time works" line.
+  assert.ok(second.text.includes('가능하신 요일과 시간대를 두세 가지 적어 이 메일에 회신해 주세요') && second.text.includes('reply to this email with two or three days and times that do'));
   // The same times once more ("Resend link"): given again, not as new times.
   const resentSame = await adminActions.sendInterviewLink(app.id, [t3.id, t2.id]);
   assert.equal(resentSame.success, true, JSON.stringify(resentSame));
@@ -242,6 +271,7 @@ test('pass screening emails the offered times; new times keep the link and repla
   assert.equal(third.subject, '[CRI] 인터뷰 시간 다시 안내 / Interview times');
   assert.ok(!/축하|Congratulations|replace/.test(third.text));
   assert.match(third.text, /Here again are the times you can choose from/);
+  assert.ok(third.text.includes('가능하신 요일과 시간대를 두세 가지 적어 이 메일에 회신해 주세요') && third.text.includes('reply to this email with two or three days and times that do'));
   assert.notEqual(third.idempotencyKey, second.idempotencyKey, 'another kind of email, another key');
   assert.equal(await db.interviewInvite.count({ where: { applicationId: app.id, revokedAt: null } }), 1);
   // Copy link: the same address, now offering only what was ticked; nothing is emailed.
@@ -382,14 +412,23 @@ test('two applicants claiming the same time: exactly one wins and gets the calen
   assert.match(held.meetLink ?? '', /^https:\/\/meet\.google\.com\//);
   assert.equal((await current(winner.app.id)).interviewDate?.getTime(), slot.startsAt.getTime());
   const insert = google.inserts.at(-1);
-  assert.equal(insert.sendUpdates, 'all');
+  // One sender: Google emails the family nothing of its own (they stay guests of the event, so Meet admits them).
+  assert.equal(insert.sendUpdates, 'none');
+  assert.deepEqual(insert.requestBody.attendees.map((guest: any) => guest.email), winner === a ? [emails(2).account, emails(2).student] : [emails(3).account, emails(3).student, emails(3).parent]);
   assert.equal(insert.conferenceDataVersion, 1);
   assert.ok(insert.requestBody.conferenceData.createRequest.requestId);
   assert.equal(insert.requestBody.start.timeZone, 'Asia/Seoul');
   const confirmation = mails.find(m => /Interview confirmed/.test(m.subject) && JSON.stringify(m.to).includes(`u${winner === a ? 2 : 3}@`))!;
   assert.ok(confirmation, 'confirmation sent');
-  assert.equal(confirmation.attachments, undefined, 'Google sent the invitation, so no .ics');
+  // So the site's own confirmation always carries the calendar file, also when a Google event exists.
+  assert.equal(confirmation.attachments?.[0].filename, 'cri-interview.ics');
+  const attached = Buffer.from(confirmation.attachments![0].content, 'base64').toString('utf8');
+  assert.match(attached, /^BEGIN:VCALENDAR\r\n/);
+  assert.ok(attached.replace(/\r\n /g, '').includes(`LOCATION:${held.meetLink}`), attached);
+  assert.ok(!/Google 캘린더 초대장|Google Calendar has sent you an invitation/.test(confirmation.text));
+  assert.ok(confirmation.text.includes('첨부한 일정 파일(.ics)을 열면 캘린더에 추가할 수 있습니다.') && confirmation.text.includes('Open the attached .ics file to add the interview to your calendar.'));
   assert.ok(confirmation.text.includes(held.meetLink!));
+  assert.ok(!/zoom/i.test(confirmation.text), 'a Google Meet link: nothing about Zoom');
   if (winner === a) {
     // Student and (upper-case duplicate) parent email collapse into one recipient.
     assert.deepEqual(confirmation.to, [emails(2).account, emails(2).student]);
@@ -419,7 +458,9 @@ test('moving a booking frees the old time; the same time is a no-op; 12-hour lea
   assert.equal(now.applicationId, c.app.id);
   assert.equal(now.calendarEventId, eventId, 'the Google event moved with the booking');
   assert.equal(google.patches.length, patches + 1);
-  assert.equal(google.patches.at(-1).sendUpdates, 'all');
+  assert.equal(google.patches.at(-1).sendUpdates, 'none', 'the move is told by the site\'s email, not by Google');
+  assert.equal(now.meetLink, (await interviews.interviewInfoFor([c.app.id])).get(c.app.id).slot.meetingLink, 'the Meet room moved with the booking');
+  assert.match(now.meetLink ?? '', /^https:\/\/meet\.google\.com\//);
   assert.equal((await current(c.app.id)).interviewDate?.getTime(), s2.startsAt.getTime());
   assert.ok(mails.some(m => /Interview time changed/.test(m.subject)));
 
@@ -443,6 +484,8 @@ test('moving a booking frees the old time; the same time is a no-op; 12-hour lea
     assert.equal(viaFile.slot.meetingLink, 'https://zoom.example.test/j/123');
     const mail = mails.at(-2)!;
     assert.match(mail.subject, /Interview time changed/);
+    // The new calendar file is a new entry: the family is asked to remove the earlier one themselves.
+    assert.ok(mail.text.includes('이전 시간을 캘린더에 추가해 두셨다면 그 일정은 직접 삭제해 주세요.') && mail.text.includes('If you added the earlier time to your calendar, please delete that entry.'), mail.text);
     assert.equal(mail.attachments?.[0].filename, 'cri-interview.ics');
     const ics = Buffer.from(mail.attachments![0].content, 'base64').toString('utf8');
     assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
@@ -479,17 +522,21 @@ test('the applicant can change or cancel until 6 hours before; admissions can ca
   const apology = mails.at(-1)!;
   assert.match(apology.subject, /Interview booking cancelled/);
   assert.match(apology.text, /We are sorry/);
+  assert.ok(apology.text.includes('취소된 시간을 캘린더에 추가해 두셨다면 그 일정은 직접 삭제해 주세요.') && apology.text.includes('If you added the cancelled time to your calendar, please delete that entry.'), apology.text);
   assert.match(apology.text, /인터뷰 시간\(.*, 한국 시간\)을 취소/, 'the Korean time says it is Korea time');
   assert.ok(apology.text.includes(`https://example.test/interview/${e.token}`), 'same link to choose again');
   assert.ok(!(await offeredIds(e.token)).includes(near.id), 'the time admissions cancelled is no longer offered to this applicant');
 
-  // Far enough ahead, the applicant cancels by themselves; Google tells the attendees.
+  // Far enough ahead, the applicant cancels by themselves; the event is deleted and the site's email tells the family
+  // (Google emails nobody).
   assert.equal((await interviews.bookSlot(e.token, later.id)).ok, true);
   const eventId = (await db.interviewSlot.findUniqueOrThrow({ where: { id: later.id } })).calendarEventId;
+  const beforeCancel = mails.length;
   assert.deepEqual(await interviews.cancelBookingByToken(e.token), { ok: true, email: 'chooseAgain', offered: 2, offeredOpen: 2 });
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: later.id } })).applicationId, null);
   assert.ok((await offeredIds(e.token)).includes(later.id), 'an applicant who cancels may book the same time again');
-  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventId, updates: 'all' });
+  assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventId, updates: 'none' });
+  assert.ok(mails.slice(beforeCancel).some(m => /Interview booking cancelled/.test(m.subject) && JSON.stringify(m.to).includes(emails(6).account)), 'the family is told by the site');
   assert.ok(mails.some(m => m.to === 'admissions@example.test' && /\[CRI interview\] cancelled/.test(m.subject)));
   assert.deepEqual(await interviews.cancelBookingByToken(e.token), { ok: false, code: 'noBooking' });
 });
@@ -1361,4 +1408,402 @@ test('the invitation lists each time in Korea time and in the zone the dialog sh
   // A zone the server does not know is not kept.
   assert.equal((await interviewActions.bookInterviewTime(link.inviteRef(token), t2.id, 'Not/AZone')).ok, true);
   assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: t2.id } })).bookedTimeZone, null);
+});
+
+// ── Zoom, the default interview link, one sender, names ─────────────────────────────────────────────────────────
+
+/** Obviously made-up links on zoom.us (never a real room): the default interview link, and a later value of it. */
+const ZOOM = 'https://example.zoom.us/j/000?pwd=test';
+const ZOOM_LATER = 'https://example.zoom.us/j/111?pwd=later';
+/** A fixed link that is not on zoom.us (the host only starts with "zoom"). */
+const OTHER_LINK = 'https://zoom.example.test/j/123';
+
+/** Runs `fn` with INTERVIEW_MEETING_URL set to `value` (unset for undefined), then puts the earlier value back. */
+async function withDefaultLink<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const before = process.env.INTERVIEW_MEETING_URL;
+  if (value === undefined) delete process.env.INTERVIEW_MEETING_URL; else process.env.INTERVIEW_MEETING_URL = value;
+  try { return await fn(); }
+  finally { if (before === undefined) delete process.env.INTERVIEW_MEETING_URL; else process.env.INTERVIEW_MEETING_URL = before; }
+}
+
+/** The .ics text with its folded lines joined again. */
+const unfolded = (ics: string) => ics.replace(/\r\n /g, '');
+const attachedIcs = (mail: Mail) => unfolded(Buffer.from(mail.attachments![0].content, 'base64').toString('utf8'));
+
+/** What the /interview page hands to its client component for this link (the browser gets nothing else of the times). */
+async function pickerProps(token: string): Promise<any> {
+  cookieJar.set(link.INTERVIEW_COOKIE, link.rememberInviteToken(undefined, token));
+  const tree = await InterviewPage({ searchParams: Promise.resolve({ v: link.inviteRef(token) }) });
+  let found: any = null;
+  const walk = (node: any) => {
+    if (found || node === null || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (!isValidElement(node)) return;
+    const element = node as any;
+    if (element.type === InterviewPicker) { found = element.props; return; }
+    walk(element.props?.children);
+  };
+  walk(tree);
+  return found;
+}
+
+test('one sender: Google Calendar emails the family nothing of its own', () => {
+  assert.equal(GOOGLE_EMAILS_GUESTS, false);
+});
+
+test('a default interview link: a booking on a time without a link gets it instead of a Meet room, shows it everywhere and keeps it when the variable changes', async () => {
+  cookieJar.clear();
+  const s1 = await makeSlot(24 * 330), s2 = await makeSlot(24 * 330 + 1), own = await makeSlot(24 * 330 + 2, 30, { meetingUrl: OTHER_LINK });
+  const a = await screened(91, programA, [s1, own]), b = await screened(92, programA, [s2]);
+  const s3 = await makeSlot(24 * 330 + 3);
+  const linkOf = async (applicationId: string) => (await interviews.interviewInfoFor([applicationId])).get(applicationId).slot.meetingLink;
+  await withDefaultLink(ZOOM, async () => {
+    const inserts = google.inserts.length, before = mails.length;
+    const booked = await interviews.bookSlot(a.token, s1.id);
+    assert.equal(booked.ok, true, JSON.stringify(booked));
+    assert.equal(booked.slot.meetingLink, ZOOM);
+    // Google: one event with the link as its location; no Meet room is asked for and nobody is emailed.
+    assert.equal(google.inserts.length, inserts + 1);
+    const insert = google.inserts.at(-1);
+    assert.equal(insert.conferenceDataVersion, 0);
+    assert.equal(insert.requestBody.conferenceData, undefined);
+    assert.equal(insert.requestBody.location, ZOOM);
+    assert.equal(insert.sendUpdates, 'none');
+    // Stored with the booking, next to the event.
+    const row = await db.interviewSlot.findUniqueOrThrow({ where: { id: s1.id } });
+    assert.deepEqual({ own: row.meetingUrl, stored: row.meetLink }, { own: null, stored: ZOOM });
+    assert.match(row.calendarEventId ?? '', /^evt-/);
+    // The confirmation, its calendar file and the note to admissions carry it; a Zoom link adds the name request.
+    const sent = mails.slice(before);
+    const confirmation = sent.find(m => /Interview confirmed/.test(m.subject))!;
+    assert.ok(confirmation.text.includes(`참여 링크: ${ZOOM}`) && confirmation.text.includes(`Join: ${ZOOM}`), confirmation.text);
+    assert.ok(confirmation.text.includes('조용한 곳에서 몇 분 일찍 접속해 주세요.\nZoom에는 학생 이름으로 접속해 주세요.'), confirmation.text);
+    assert.ok(confirmation.text.includes("Please join a few minutes early from a quiet place.\nPlease join Zoom under the student's name."), confirmation.text);
+    const ics = attachedIcs(confirmation);
+    assert.ok(ics.includes(`LOCATION:${ZOOM}\r\n`) && ics.includes(`URL:${ZOOM}\r\n`) && ics.includes(`Join: ${ZOOM}`), ics);
+    assert.ok(sent.find(m => m.to === 'admissions@example.test')!.text.includes(`Meeting link: ${ZOOM}`));
+    // The applicant's dashboards, the page and its calendar download.
+    assert.equal(await linkOf(a.app.id), ZOOM);
+    assert.equal(interviews.applicantInterviewView('SCREENED', (await interviews.interviewInfoFor([a.app.id])).get(a.app.id)).booked.meetingLink, ZOOM);
+    assert.equal((await pickerProps(a.token)).booking.meetingLink, ZOOM);
+    const download = await calendarFile(new Request(`https://example.test/interview/calendar?v=${link.inviteRef(a.token)}`));
+    assert.ok(unfolded(await download.text()).includes(`LOCATION:${ZOOM}\r\n`));
+    // Before booking, the other applicant's page is told "Zoom" but is never sent the link.
+    const waiting = await pickerProps(b.token);
+    assert.deepEqual({ zoom: waiting.zoom, booking: waiting.booking, times: waiting.slots.map((slot: any) => slot.id) }, { zoom: true, booking: null, times: [s2.id] });
+    assert.ok(!JSON.stringify(waiting).includes('zoom.us'), 'the link of a time that is not booked stays on the server');
+  });
+
+  // The variable changes: the booking keeps the link it was confirmed with; a booking made now gets the new one.
+  await withDefaultLink(ZOOM_LATER, async () => {
+    assert.equal(await linkOf(a.app.id), ZOOM);
+    assert.equal((await pickerProps(a.token)).booking.meetingLink, ZOOM);
+    const download = await calendarFile(new Request(`https://example.test/interview/calendar?v=${link.inviteRef(a.token)}`));
+    assert.ok(unfolded(await download.text()).includes(`LOCATION:${ZOOM}\r\n`));
+    const other = await interviews.bookSlot(b.token, s2.id);
+    assert.equal(other.ok && other.slot.meetingLink, ZOOM_LATER);
+    assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: s2.id } })).meetLink, ZOOM_LATER);
+  });
+  // Taken away again: both keep theirs.
+  assert.equal(await linkOf(a.app.id), ZOOM);
+  assert.equal(await linkOf(b.app.id), ZOOM_LATER);
+
+  // Moved to a time with a fixed link of its own: that link wins, the event is replaced, and nothing is stored for
+  // the booking (the freed time loses the stored link, so its next booking follows the default of that day).
+  await withDefaultLink(ZOOM, async () => {
+    const before = mails.length, deletes = google.deletes.length;
+    const eventId = (await db.interviewSlot.findUniqueOrThrow({ where: { id: s1.id } })).calendarEventId;
+    const moved = await interviews.bookSlot(a.token, own.id);
+    assert.equal(moved.ok && moved.changed, true);
+    assert.equal(moved.slot.meetingLink, OTHER_LINK);
+    assert.equal(google.deletes.length, deletes + 1);
+    assert.deepEqual({ id: google.deletes.at(-1).eventId, updates: google.deletes.at(-1).sendUpdates }, { id: eventId, updates: 'none' });
+    assert.equal(google.inserts.at(-1).requestBody.location, OTHER_LINK);
+    const [freed, now] = await Promise.all([db.interviewSlot.findUniqueOrThrow({ where: { id: s1.id } }), db.interviewSlot.findUniqueOrThrow({ where: { id: own.id } })]);
+    assert.deepEqual({ app: freed.applicationId, stored: freed.meetLink, event: freed.calendarEventId }, { app: null, stored: null, event: null });
+    assert.deepEqual({ own: now.meetingUrl, stored: now.meetLink }, { own: OTHER_LINK, stored: null });
+    const change = mails.slice(before).find(m => /Interview time changed/.test(m.subject))!;
+    assert.ok(change.text.includes(`Join: ${OTHER_LINK}`) && !/Zoom에는|join Zoom/.test(change.text), 'not a Zoom link: no name request');
+    assert.ok(attachedIcs(change).includes(`LOCATION:${OTHER_LINK}\r\n`));
+
+    // A booking that moves to another time without a link is confirmed anew, with the default of that day: the
+    // stored one (the later value here) is not carried along, and the calendar event is replaced to match.
+    await offer(b.app, s3);
+    const event = (await db.interviewSlot.findUniqueOrThrow({ where: { id: s2.id } })).calendarEventId;
+    const patches = google.patches.length;
+    const again = await interviews.bookSlot(b.token, s3.id);
+    assert.equal(again.ok && again.slot.meetingLink, ZOOM);
+    assert.equal(google.patches.length, patches, 'not moved: its location would be the other link');
+    assert.equal(google.deletes.at(-1).eventId, event);
+    assert.equal(google.inserts.at(-1).requestBody.location, ZOOM);
+    assert.equal((await db.interviewSlot.findUniqueOrThrow({ where: { id: s3.id } })).meetLink, ZOOM);
+  });
+
+  // With the same default, a move between times without a link keeps the calendar event (its location is still right).
+  await withDefaultLink(ZOOM, async () => {
+    await offer(b.app, s2);
+    const event = (await db.interviewSlot.findUniqueOrThrow({ where: { id: s3.id } })).calendarEventId;
+    const inserts = google.inserts.length, patches = google.patches.length;
+    const back = await interviews.bookSlot(b.token, s2.id);
+    assert.equal(back.ok && back.slot.meetingLink, ZOOM);
+    assert.deepEqual({ inserts: google.inserts.length, patches: google.patches.length }, { inserts, patches: patches + 1 });
+    const row = await db.interviewSlot.findUniqueOrThrow({ where: { id: s2.id } });
+    assert.deepEqual({ event: row.calendarEventId, stored: row.meetLink }, { event, stored: ZOOM });
+  });
+});
+
+test('without Google Calendar the default link is still the booking’s link, stored with it', async () => {
+  const c = await screened(93);
+  const slot = await makeSlot(24 * 331);
+  await offer(c.app, slot);
+  google.fail = true;
+  try {
+    await withDefaultLink(ZOOM, async () => {
+      const before = mails.length;
+      const booked = await interviews.bookSlot(c.token, slot.id);
+      assert.equal(booked.ok && booked.slot.meetingLink, ZOOM);
+      const row = await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } });
+      assert.deepEqual({ event: row.calendarEventId, stored: row.meetLink }, { event: null, stored: ZOOM });
+      const confirmation = mails.slice(before).find(m => /Interview confirmed/.test(m.subject))!;
+      assert.ok(confirmation.text.includes(`Join: ${ZOOM}`));
+      assert.ok(attachedIcs(confirmation).includes(`LOCATION:${ZOOM}\r\n`));
+    });
+  } finally { google.fail = false; }
+  assert.equal((await interviews.interviewInfoFor([c.app.id])).get(c.app.id).slot.meetingLink, ZOOM, 'kept without the variable');
+});
+
+test('a booking that has a Google Meet room keeps it when it moves to another time without a link, also once a default link is set', async () => {
+  cookieJar.clear();
+  const d = await screened(94);
+  const m1 = await makeSlot(24 * 332), m2 = await makeSlot(24 * 332 + 1), m3 = await makeSlot(24 * 332 + 2);
+  await offer(d.app, m1, m2, m3);
+  assert.equal((await interviews.bookSlot(d.token, m1.id)).ok, true);
+  const first = await db.interviewSlot.findUniqueOrThrow({ where: { id: m1.id } });
+  assert.match(first.meetLink ?? '', /^https:\/\/meet\.google\.com\//);
+  await withDefaultLink(ZOOM, async () => {
+    // The booking that exists is on Meet, so nothing sent to this family says Zoom, although the default is Zoom.
+    assert.equal((await pickerProps(d.token)).zoom, false);
+    assert.equal((await adminActions.sendInterviewLink(d.app.id, [m2.id, m3.id])).success, true);
+    assert.ok(!/zoom/i.test(mails.at(-1)!.text), mails.at(-1)!.text);
+    const dialog = await adminActions.getInterviewOffer(d.app.id);
+    assert.equal(dialog.offer.booked.zoom, false);
+    assert.equal(dialog.offer.times.find((time: any) => time.id === m2.id).meeting, 'kept');
+
+    const inserts = google.inserts.length, patches = google.patches.length, before = mails.length;
+    const moved = await interviews.bookSlot(d.token, m2.id);
+    assert.equal(moved.ok && moved.changed, true);
+    assert.equal(moved.slot.meetingLink, first.meetLink);
+    assert.deepEqual({ inserts: google.inserts.length, patches: google.patches.length }, { inserts, patches: patches + 1 }, 'the same event, moved');
+    const now = await db.interviewSlot.findUniqueOrThrow({ where: { id: m2.id } });
+    assert.deepEqual({ event: now.calendarEventId, stored: now.meetLink }, { event: first.calendarEventId, stored: first.meetLink });
+    const change = mails.slice(before).find(m => /Interview time changed/.test(m.subject))!;
+    assert.ok(change.text.includes(`Join: ${first.meetLink}`) && !/zoom/i.test(change.text));
+
+    // A new booking (cancelled, then booked again) is a new one: it gets the default.
+    assert.equal((await interviews.cancelBookingByToken(d.token)).ok, true);
+    const again = await interviews.bookSlot(d.token, m3.id);
+    assert.equal(again.ok && again.slot.meetingLink, ZOOM);
+  });
+});
+
+test('a booking changed while its calendar step was running loses nothing: the late event is deleted and the newer booking keeps its own event and link', async () => {
+  const r = await screened(98);
+  const slot = await makeSlot(24 * 335);
+  await offer(r.app, slot);
+  const reached = async (count: number) => { for (let i = 0; i < 250 && google.held < count; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(google.held, count, 'the calendar step started'); };
+  await withDefaultLink(ZOOM, async () => {
+    // 1. Cancelled before the calendar answered: no event, no link and no confirmation stay behind.
+    let release!: () => void;
+    google.holdNext = new Promise<void>(resolve => { release = resolve; });
+    const held = google.held, before = mails.length, started = Date.now();
+    const pending = interviews.bookSlot(r.token, slot.id, { now: new Date(started) });
+    await reached(held + 1);
+    assert.equal((await interviews.cancelBookingByToken(r.token)).ok, true);
+    release();
+    assert.equal((await pending).ok, true);
+    let row = await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } });
+    assert.deepEqual({ app: row.applicationId, event: row.calendarEventId, stored: row.meetLink }, { app: null, event: null, stored: null });
+    assert.equal(google.deletes.at(-1).eventId, `evt-${eventSeq}`, 'the event made for the cancelled booking is removed');
+    assert.ok(!mails.slice(before).some(m => /Interview confirmed/.test(m.subject)), 'no confirmation for a booking that no longer exists');
+
+    // 2. Cancelled and booked again on the same time before the first calendar step ended: the second booking's event
+    // and link stay; the first one's late event is deleted and overwrites nothing.
+    google.holdNext = new Promise<void>(resolve => { release = resolve; });
+    const slow = interviews.bookSlot(r.token, slot.id, { now: new Date(started + 1000) });
+    await reached(held + 2);
+    assert.equal((await interviews.cancelBookingByToken(r.token)).ok, true);
+    const second = await interviews.bookSlot(r.token, slot.id, { now: new Date(started + 2000) });
+    assert.equal(second.ok && second.slot.meetingLink, ZOOM);
+    const kept = await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } });
+    assert.match(kept.calendarEventId ?? '', /^evt-/);
+    release();
+    assert.equal((await slow).ok, true);
+    row = await db.interviewSlot.findUniqueOrThrow({ where: { id: slot.id } });
+    assert.deepEqual({ app: row.applicationId, event: row.calendarEventId, stored: row.meetLink }, { app: r.app.id, event: kept.calendarEventId, stored: ZOOM });
+    assert.equal(google.deletes.at(-1).eventId, `evt-${eventSeq}`);
+    assert.notEqual(google.deletes.at(-1).eventId, kept.calendarEventId, 'only the late event is deleted');
+  });
+});
+
+test('the invitation says Zoom only when every offered time is on Zoom; the medium is part of the email’s key', async () => {
+  cookieJar.clear();
+  const z1 = await makeSlot(24 * 340, 30, { meetingUrl: ZOOM }), z2 = await makeSlot(24 * 340 + 1, 30, { meetingUrl: ZOOM });
+  const plain = await makeSlot(24 * 340 + 2), other = await makeSlot(24 * 340 + 3, 30, { meetingUrl: OTHER_LINK });
+  const zoomBulletKo = '- 인터뷰는 Zoom으로 진행합니다. 예약을 마치시면 Zoom 참여 링크가 예약 페이지에 바로 표시되며, 확인 메일로도 보내 드립니다.';
+  const zoomBulletEn = '- The interview is on Zoom. As soon as you book, the Zoom link appears on the booking page; we also send it in the confirmation email.';
+
+  // Every offered time has a Zoom link of its own: the first invitation says so and promises the link on the page.
+  const all = await makeApplicant(95, programA, { studentFirstName: 'Mina', studentLastName: 'Park' });
+  assert.equal((await adminActions.passScreeningAndSendInvite(all.id, all.updatedAt, [z1.id, z2.id])).success, true);
+  const invitation = mails.at(-1)!;
+  const [ko, en] = invitation.text.split('Hello from CRI');
+  assert.match(invitation.subject, /Interview invitation/);
+  assert.ok(ko.includes('Mina Park 학생이 지원한 CRI Winter Online Research Program의 QA Interview Program A 과정의 1차 서류 심사에 합격하셨습니다. 축하드립니다.'), ko);
+  assert.ok(ko.includes('다음 단계는 Zoom으로 진행하는 짧은 온라인 인터뷰입니다. 아래 시간 가운데 편하신 시간을 골라 주세요 (한국 시간 기준).'), ko);
+  assert.ok(en.includes("Mina Park's application to the QA Interview Program A course of the CRI Winter Online Research Program has passed our first review. Congratulations."), en);
+  assert.ok(en.includes('The next step is a short online interview on Zoom. These are the times you can choose from (Korea time):'), en);
+  assert.ok(ko.includes(zoomBulletKo) && en.includes(zoomBulletEn));
+  assert.ok(!invitation.text.includes('zoom.us'), 'the link itself comes only with a booking');
+  const allToken = (await interviews.activeInvite(all.id)).token;
+  assert.equal((await pickerProps(allToken)).zoom, true);
+
+  // A mixed set (one time would get a Google Meet room, one has another fixed link): the neutral wording, no promise.
+  const mixed = await makeApplicant(96);
+  assert.equal((await adminActions.passScreeningAndSendInvite(mixed.id, mixed.updatedAt, [z1.id, plain.id, other.id])).success, true);
+  const neutral = mails.at(-1)!;
+  assert.match(neutral.subject, /Interview invitation/);
+  assert.ok(neutral.text.includes('다음 단계는 짧은 온라인 인터뷰입니다.') && neutral.text.includes('The next step is a short online interview. These are the times'));
+  assert.ok(!/zoom/i.test(neutral.text), neutral.text);
+  const mixedToken = (await interviews.activeInvite(mixed.id)).token;
+  assert.equal((await pickerProps(mixedToken)).zoom, false);
+
+  // What the dialog is told for each time (never the link), the default link's state and where replies go.
+  const kinds = async () => {
+    const dialog = await adminActions.getInterviewOffer(mixed.id);
+    assert.equal(dialog.success, true, JSON.stringify(dialog));
+    assert.ok(!JSON.stringify(dialog.offer.times).includes('https://'), 'no meeting link in the listed times');
+    const of = (id: string) => dialog.offer.times.find((time: any) => time.id === id).meeting;
+    return { zoom: of(z1.id), plain: of(plain.id), other: of(other.id), defaultLink: dialog.offer.defaultLink, replyTo: dialog.offer.replyTo, booked: dialog.offer.booked };
+  };
+  const inbox = process.env.ADMISSIONS_NOTIFY_EMAIL?.trim() || 'support@cri.kr';
+  assert.deepEqual(await kinds(), { zoom: 'zoom', plain: 'meet', other: 'fixed', defaultLink: { set: false, zoom: false, problem: null }, replyTo: inbox, booked: null });
+  await withDefaultLink(ZOOM, async () => assert.deepEqual(await kinds(), { zoom: 'zoom', plain: 'zoom', other: 'fixed', defaultLink: { set: true, zoom: true, problem: null }, replyTo: inbox, booked: null }));
+  await withDefaultLink('https://meet.example.test/room', async () => assert.deepEqual(await kinds(), { zoom: 'zoom', plain: 'default', other: 'fixed', defaultLink: { set: true, zoom: false, problem: null }, replyTo: inbox, booked: null }));
+  await withDefaultLink('Join Zoom Meeting https://example.zoom.us/j/000', async () => {
+    const ignored = await kinds();
+    assert.deepEqual({ plain: ignored.plain, set: ignored.defaultLink.set }, { plain: 'meet', set: false });
+    assert.match(ignored.defaultLink.problem, /INTERVIEW_MEETING_URL holds more than a link \(there is a space in it\), so it is ignored/);
+  });
+  await withDefaultLink('example.zoom.us/j/000', async () => assert.match((await kinds()).defaultLink.problem, /INTERVIEW_MEETING_URL is not a full https:\/\/ address/));
+  // A Google Meet room cannot be the shared default: it would be taken for a booking's own room.
+  await withDefaultLink('https://meet.google.com/abc-defg-hij', async () => {
+    const ignored = await kinds();
+    assert.deepEqual({ plain: ignored.plain, set: ignored.defaultLink.set }, { plain: 'meet', set: false });
+    assert.match(ignored.defaultLink.problem, /is a Google Meet link, which cannot be the shared default/);
+  });
+
+  // The follow-ups ("new times", "times again") say Zoom too when it is true, and only then. With the clock held
+  // still, the same link, kind of email and set of times differ in nothing but the medium: another key.
+  const realNow = Date.now, frozen = realNow();
+  Date.now = () => frozen;
+  try {
+    assert.equal((await adminActions.sendInterviewLink(all.id, [z1.id, plain.id])).success, true);
+    const newNeutral = mails.at(-1)!;
+    assert.equal(newNeutral.subject, '[CRI] Mina Park 학생 인터뷰 시간 새로 안내 / New interview times');
+    assert.ok(!/zoom/i.test(newNeutral.text));
+    assert.equal((await adminActions.sendInterviewLink(all.id, [z1.id, plain.id])).success, true);
+    const againNeutral = mails.at(-1)!;
+    assert.equal(againNeutral.subject, '[CRI] Mina Park 학생 인터뷰 시간 다시 안내 / Interview times');
+    assert.ok(!/zoom/i.test(againNeutral.text));
+    await withDefaultLink(ZOOM, async () => {
+      // With the default link the time without a link is on Zoom as well.
+      assert.equal((await adminActions.sendInterviewLink(all.id, [z1.id, plain.id])).success, true);
+      const againZoom = mails.at(-1)!;
+      assert.equal(againZoom.subject, againNeutral.subject);
+      assert.ok(againZoom.text.includes(zoomBulletKo) && againZoom.text.includes(zoomBulletEn));
+      assert.notEqual(againZoom.idempotencyKey, againNeutral.idempotencyKey, 'the same email but for the medium: not the same key');
+      assert.equal((await adminActions.sendInterviewLink(all.id, [z1.id, z2.id, plain.id])).success, true);
+      const newZoom = mails.at(-1)!;
+      assert.equal(newZoom.subject, newNeutral.subject);
+      assert.ok(newZoom.text.includes(zoomBulletKo) && newZoom.text.includes(zoomBulletEn));
+      assert.equal((await pickerProps(allToken)).zoom, true);
+    });
+  } finally {
+    Date.now = realNow;
+  }
+
+  // The reminder repeats the name request for a Zoom link.
+  const soon = await makeSlot(20, 30, { meetingUrl: ZOOM });
+  await holdSlot(soon.id, all.id, new Date(Date.now() - 2 * 86400_000));
+  const before = mails.length;
+  assert.ok((await interviews.sendDueReminders(new Date())).sent >= 1);
+  const reminder = mails.slice(before).find(m => /Interview reminder/.test(m.subject) && JSON.stringify(m.to).includes(emails(95).account))!;
+  assert.ok(reminder.text.includes(`Join: ${ZOOM}`) && reminder.text.includes('Zoom에는 학생 이름으로 접속해 주세요.') && reminder.text.includes("Please join Zoom under the student's name."), reminder.text);
+});
+
+test('emails to the family print a Korean name family name first and leave out a "name" that is not one; admissions still sees what was typed', async () => {
+  const slot = await makeSlot(24 * 345), slot2 = await makeSlot(24 * 345 + 1);
+  // Typed as the form asks: 이름 (given name) first, then 성 (family name).
+  const korean = await makeApplicant(97, programA, { studentFirstName: '민준', studentLastName: '김' });
+  assert.equal((await adminActions.passScreeningAndSendInvite(korean.id, korean.updatedAt, [slot.id])).success, true);
+  let mail = mails.at(-1)!;
+  assert.ok(mail.text.includes('김민준 학생이 지원한 CRI Winter Online Research Program의 QA Interview Program A 과정의 1차 서류 심사에 합격하셨습니다.'), mail.text);
+  assert.ok(mail.text.includes("김민준's application to the QA Interview Program A course of the CRI Winter Online Research Program has passed our first review."), mail.text);
+  assert.ok(!mail.text.includes('민준 김'));
+  // The subject names the student, so a parent or an agency with two applicants can tell the emails apart.
+  assert.equal(mail.subject, '[CRI] 김민준 학생 서류 심사 결과 및 인터뷰 일정 선택 안내 / Interview invitation');
+  // The Interview times window is told the same name, so staff see it before an email goes out.
+  assert.deepEqual((await adminActions.getInterviewOffer(korean.id)).offer.mailName, { name: '김민준', leftOut: null });
+  const before = mails.length;
+  assert.equal((await interviews.bookSlot((await interviews.activeInvite(korean.id)).token, slot.id)).ok, true);
+  const sent = mails.slice(before);
+  const booked = sent.find(m => /Interview confirmed/.test(m.subject))!;
+  assert.ok(booked.text.includes('김민준 학생의 인터뷰가 예약되었습니다.'));
+  assert.match(booked.subject, /^\[CRI\] 김민준 학생 인터뷰 예약 확인 · .* \/ Interview confirmed$/);
+  // The "Program" line names the course with its CRI program, never the bare title.
+  assert.ok(booked.text.includes('\n프로그램: CRI Winter Online Research Program의 QA Interview Program A 과정\n'), booked.text);
+  assert.ok(booked.text.includes('\nProgram: QA Interview Program A course of the CRI Winter Online Research Program\n'), booked.text);
+  // The notice to admissions names the student as the admin screens do: a Korean name family name first there too
+  // (joinName in src/lib/admission-offer.ts is the one rule for joining the two name fields). The calendar entry is
+  // seen by the family's guests as well, so it carries the family-facing name.
+  assert.match(sent.find(m => m.to === 'admissions@example.test')!.subject, /^\[CRI interview\] booked · 김민준 · /);
+  assert.equal(google.inserts.at(-1).requestBody.summary, 'CRI admissions interview · 김민준');
+
+  // A "family name" that carries sentences, line breaks and a link: nothing of it reaches the family's email.
+  const forgedName = '김 학생이 최종 합격하셨습니다.\n\n또한 CRI 장학생으로 선발하여 수업료 전액에 해당하는 장학금을 드립니다.\n\nhttps://evil.example.test/pay';
+  const forged = await makeApplicant(99, programA, { studentFirstName: '민준', studentLastName: forgedName });
+  assert.equal((await adminActions.passScreeningAndSendInvite(forged.id, forged.updatedAt, [slot2.id])).success, true);
+  mail = mails.at(-1)!;
+  assert.ok(mail.text.includes('\n지원하신 CRI Winter Online Research Program의 QA Interview Program A 과정의 1차 서류 심사에 합격하셨습니다. 축하드립니다.'), mail.text);
+  assert.ok(mail.text.includes('\nYour application to the QA Interview Program A course of the CRI Winter Online Research Program has passed our first review. Congratulations.'), mail.text);
+  assert.ok(!/장학|최종 합격|evil\.example\.test|민준/.test(mail.text), mail.text);
+  const shown = (await adminActions.getInterviewOffer(forged.id)).offer.mailName;
+  assert.equal(shown.name, '');
+  assert.ok(shown.leftOut && shown.leftOut.startsWith('민준 김 학생이 최종 합격하셨습니다.'), JSON.stringify(shown));
+  const beforeForged = mails.length;
+  assert.equal((await interviews.bookSlot((await interviews.activeInvite(forged.id)).token, slot2.id)).ok, true);
+  const forgedSent = mails.slice(beforeForged);
+  const confirmation = forgedSent.find(m => /Interview confirmed/.test(m.subject))!;
+  assert.ok(confirmation.text.includes('지원자의 인터뷰가 예약되었습니다.') && confirmation.text.includes('Your interview is booked.'));
+  assert.ok(!/장학|evil\.example\.test/.test(confirmation.text));
+  // Admissions reads what was typed, on one line (a subject cannot hold a line break).
+  const notice = forgedSent.find(m => m.to === 'admissions@example.test')!;
+  assert.ok(!/[\r\n]/.test(notice.subject) && notice.subject.includes('민준 김 학생이 최종 합격하셨습니다.'), notice.subject);
+  assert.ok(notice.text.split('\n').some(line => line.startsWith('Student: 민준 김 학생이 최종 합격하셨습니다. 또한 CRI 장학생으로')), notice.text);
+  // The calendar entry is shown to the family's guests too: nothing of the forged name is in its title.
+  assert.equal(google.inserts.at(-1).requestBody.summary, 'CRI admissions interview');
+  assert.equal(confirmation.subject.startsWith('[CRI] 인터뷰 예약 확인 · '), true, confirmation.subject);
+
+  // No student name in the form: a student's own account name stands in, a parent's or an agency's never does.
+  const slot3 = await makeSlot(24 * 345 + 2), slot4 = await makeSlot(24 * 345 + 3);
+  const own = await makeApplicant(100, programA, { studentFirstName: '', studentLastName: '' });
+  await db.user.update({ where: { id: own.userId }, data: { name: 'Jamie Rivera' } });
+  assert.equal((await adminActions.passScreeningAndSendInvite(own.id, own.updatedAt, [slot3.id])).success, true);
+  assert.ok(mails.at(-1)!.text.includes('Jamie Rivera 학생이 지원한 '), mails.at(-1)!.text);
+  const guardian = await makeApplicant(101, programA, { studentFirstName: '', studentLastName: '' });
+  await db.user.update({ where: { id: guardian.userId }, data: { name: 'Younghee Park', role: 'PARENT' } });
+  assert.equal((await adminActions.passScreeningAndSendInvite(guardian.id, guardian.updatedAt, [slot4.id])).success, true);
+  mail = mails.at(-1)!;
+  assert.ok(mail.text.includes('\n지원하신 CRI Winter Online Research Program의 QA Interview Program A 과정의 1차 서류 심사에 합격하셨습니다.'), mail.text);
+  assert.ok(!/Younghee|Park/.test(mail.text) && !/Younghee|Park/.test(mail.subject), 'a parent is never called the student');
 });

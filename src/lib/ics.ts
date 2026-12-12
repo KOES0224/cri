@@ -1,6 +1,7 @@
 /**
- * iCalendar (RFC 5545) for one event: the "Add to calendar" download on the interview page and the attachment of the
- * confirmation email when Google Calendar did not send its own invitation. Pure, no dependencies.
+ * iCalendar (RFC 5545) for one event: the "Add to calendar" download on the interview page and the attachment of
+ * every booking confirmation email (Google Calendar emails the family nothing of its own: GOOGLE_EMAILS_GUESTS in
+ * src/lib/google-calendar.ts). Pure, no dependencies.
  * - CRLF line endings; lines longer than 75 octets are folded (CRLF + one space), never inside a UTF-8 character.
  * - TEXT values escape backslash, semicolon, comma and newlines; times are written in UTC ("...Z").
  */

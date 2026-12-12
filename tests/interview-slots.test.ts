@@ -134,7 +134,7 @@ test('after cancelling, the applicant can book again only while an offered time 
 test('a fixed meeting link is optional and must be a full https address', () => {
   for (const empty of ['', '   ', undefined, null]) assert.deepEqual(checkMeetingUrl(empty), { ok: true, url: null });
   assert.deepEqual(checkMeetingUrl(' https://zoom.example.test/j/1 '), { ok: true, url: 'https://zoom.example.test/j/1' });
-  for (const bad of ['http://zoom.example.test/j/1', 'zoom.example.test/j/1', 'javascript:alert(1)', `https://example.test/${'a'.repeat(500)}`, 42]) {
+  for (const bad of ['http://zoom.example.test/j/1', 'zoom.example.test/j/1', 'javascript:alert(1)', `https://example.test/${'a'.repeat(500)}`, 42, 'https://zoom.example.test/j/1 (passcode 456)', 'https://zoom.example.test/j/1\nPasscode: 456']) {
     assert.deepEqual(checkMeetingUrl(bad), { ok: false, error: MEETING_URL_ERROR }, String(bad).slice(0, 40));
   }
 });
