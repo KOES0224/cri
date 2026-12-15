@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { applicationDraftSchema } from '@/lib/application-validation';
-import { admissionState } from '@/lib/program-policy';
+import { applicationAccess } from '@/lib/late-application';
 import { canApply } from '@/lib/applicant';
 import { applicationFeeFor } from '@/lib/payment-review';
 import { checkoutLocksForm } from '@/lib/checkout-policy';
@@ -24,7 +24,7 @@ export async function saveApplicationDraft(programId: string, input: unknown, st
     // completed (rules: src/lib/checkout-policy.ts). Before that the applicant may still edit and pay again. With the
     // fee off, a leftover pending checkout never locks: the free submission goes ahead.
     const inCheckout = Boolean(checkout) && (checkout!.status !== 'PENDING' || (checkoutLocksForm(checkout) && (await applicationFeeFor(userId)).feeEnabled));
-    if (!program || admissionState(program) !== 'OPEN' || submitted || inCheckout) return { success: false as const, error: 'This application is closed, submitted or already in checkout. Reload to see its current state.', code: 'draftClosed' };
+    if (!program || !(await applicationAccess(program)).open || submitted || inCheckout) return { success: false as const, error: 'This application is closed, submitted or already in checkout. Reload to see its current state.', code: 'draftClosed' };
     if (parsed.data.resumeUrl) {
       if (!/^\/api\/documents\/[a-z0-9]+$/.test(parsed.data.resumeUrl)) return { success: false as const, error: 'Upload a PDF using this application form.', code: 'draftResumeForm' };
       const document = await prisma.applicationDocument.findFirst({ where: { id: parsed.data.resumeUrl.split('/').pop(), userId }, select: { id: true } });

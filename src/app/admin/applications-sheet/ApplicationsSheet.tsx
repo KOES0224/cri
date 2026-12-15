@@ -67,7 +67,7 @@ const FORM_ORDER = [
   "parentFirstName", "parentLastName", "parentEmail", "parentPhone",
   "areaOfInterest", "initialTopicIdeas", "essay", "shortAnswer", "firstChoiceProfessor", "secondChoiceProfessor", "thirdChoiceProfessor", "previousResearch", "howLearned",
 ];
-const FORM_HIDDEN = new Set(["payment", "resumeUrl", "resumeDriveUrl"]);
+const FORM_HIDDEN = new Set(["payment", "resumeUrl", "resumeDriveUrl", "lateLink"]);
 const WIDE_FIELDS = new Set(["initialTopicIdeas", "essay", "shortAnswer", "previousResearch", "interviewComments", "generalComments"]);
 
 const str = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -107,7 +107,8 @@ function buildColumns(rows: SheetRow[]): Column[] {
   return [
     { key: "actions", label: "", width: 44, kind: "actions", sticky: true, get: () => "" },
     { key: "applicant", label: "Applicant", width: 220, kind: "applicant", sticky: true, get: (r) => `${r.user.name || ""} <${r.user.email}>` },
-    { key: "submittedAt", label: "Submitted", width: 110, kind: "text", get: (r) => formatKST(r.createdAt, "yyyy-MM-dd") },
+    // Sent through a program's late-application link after it closed (src/lib/late-application.ts).
+    { key: "submittedAt", label: "Submitted", width: 150, kind: "text", get: (r) => `${formatKST(r.createdAt, "yyyy-MM-dd")}${r.form.lateLink === true ? " · late link" : ""}` },
     { key: "program", label: "Program", width: 240, kind: "text", get: (r) => r.program.title },
     { key: "finalRegisteredCourse", label: "Final course", width: 220, kind: "course", get: (r) => r.finalRegisteredCourse || "" },
     { key: "step", label: "Step", width: 170, kind: "step", get: (r) => STEP_META[rowStep(r)].label },
