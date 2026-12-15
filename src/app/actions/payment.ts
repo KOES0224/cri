@@ -4,7 +4,7 @@ import { syncContactFromApplicationBestEffort } from '@/lib/contact-sync';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { admissionState } from '@/lib/program-policy';
+import { applicationAccess } from '@/lib/late-application';
 import { canApply } from '@/lib/applicant';
 import { APPLICATION_CHARGE } from '@/lib/application-fee';
 import { applicationFeeFor, isPaymentReviewer } from '@/lib/payment-review';
@@ -53,7 +53,7 @@ export async function beginApplicationCheckout(programId: string, input: unknown
       prisma.applicationDocument.findFirst({ where: { id: parsed.data.resumeUrl.split('/').pop(), userId: session.user.id }, select: { id: true } }),
       prisma.application.findUnique({ where: { userId_programId: { userId: session.user.id, programId } } }),
     ]);
-    if (!program || admissionState(program) !== 'OPEN') return { error: 'This program is no longer accepting applications. Please choose an available program.', code: 'programClosed' };
+    if (!program || !(await applicationAccess(program)).open) return { error: 'This program is no longer accepting applications. Please choose an available program.', code: 'programClosed' };
     if (!document) return { error: 'Please upload your CV again using this account.', code: 'resumeMissing' };
     if (existing) return { error: 'You have already applied to this program. Check your dashboard.', code: 'alreadyApplied' };
     // A referral code prices the order. It is looked up again here, whatever the form showed; the use is counted when
@@ -131,7 +131,8 @@ export async function finalizePaidApplication({ paymentKey: receivedKey, orderId
     // Recheck immediately before asking the payment provider to confirm the charge.
     // The row's expiry is not a gate here: this is still the current order for the applicant, and the provider's own
     // ten-minute confirm window bounds how late a payment can arrive.
-    const canCharge = program && admissionState(program) === 'OPEN';
+    const access = program ? await applicationAccess(program) : { open: false, late: false };
+    const canCharge = program && access.open;
     const existing = await prisma.application.findUnique({ where: { userId_programId: { userId: session.user.id, programId: order.programId } } });
     if (existing) return { error: 'An application already exists. Check your dashboard before making another payment.', code: 'alreadyAppliedPaid' };
     // One order, one charge: an earlier attempt on this order that reached the provider is settled before a new one.
@@ -183,7 +184,7 @@ export async function finalizePaidApplication({ paymentKey: receivedKey, orderId
       if (locked.applicationId) return locked.applicationId;
       const app = await tx.application.create({ data: {
         userId: session.user.id, programId: order.programId, status: 'PENDING', stage: 'REVIEW', expectedWaitDays: 7,
-        content: JSON.stringify({ ...(order.formData as Record<string, unknown>), payment: { feeStatus: 'PAID', amount: payment.totalAmount, currency: payment.currency, orderId, receiptUrl: payment.receiptUrl, approvedAt: payment.approvedAt, method: payment.method, ...(order.feeCode ? { code: order.feeCode, normalFee: APPLICATION_CHARGE.amount } : {}) } }),
+        content: JSON.stringify({ ...(order.formData as Record<string, unknown>), ...(access.late ? { lateLink: true } : {}), payment: { feeStatus: 'PAID', amount: payment.totalAmount, currency: payment.currency, orderId, receiptUrl: payment.receiptUrl, approvedAt: payment.approvedAt, method: payment.method, ...(order.feeCode ? { code: order.feeCode, normalFee: APPLICATION_CHARGE.amount } : {}) } }),
         steps: { create: [
           { title: 'Application & Fee Submitted', status: 'COMPLETED', order: 1, date: new Date() },
           // Not "in progress" yet: the terms and the refund policy turn on when admissions actually starts examining
@@ -204,7 +205,7 @@ export async function finalizePaidApplication({ paymentKey: receivedKey, orderId
     // Best effort: the application and charge are already committed.
     let emailed = false;
     if (created) try {
-      const details = { applicationId, programTitle: program?.title || 'CRI program', accountEmail: session.user.email, form: order.formData as Record<string, unknown>, payment: { orderId, amount: payment.totalAmount, currency: payment.currency, receiptUrl: payment.receiptUrl, method: payment.method, approvedAt: payment.approvedAt }, feeCode: order.feeCode, test: reviewer };
+      const details = { applicationId, programTitle: program?.title || 'CRI program', accountEmail: session.user.email, form: { ...(order.formData as Record<string, unknown>), ...(access.late ? { lateLink: true } : {}) }, payment: { orderId, amount: payment.totalAmount, currency: payment.currency, receiptUrl: payment.receiptUrl, method: payment.method, approvedAt: payment.approvedAt }, feeCode: order.feeCode, test: reviewer };
       const [, confirmation] = await Promise.all([notifyApplicationReceived(details), sendApplicationConfirmation(details)]);
       emailed = Boolean(confirmation?.sent);
     } catch { console.error('Application saved; notification emails failed.'); }
@@ -365,7 +366,8 @@ export async function submitApplicationWithoutFee(programId: string, input: unkn
       prisma.applicationDocument.findFirst({ where: { id: parsed.data.resumeUrl.split('/').pop(), userId: session.user.id }, select: { id: true } }),
       prisma.application.findUnique({ where: { userId_programId: { userId: session.user.id, programId } } }),
     ]);
-    if (!program || admissionState(program) !== 'OPEN') return { error: 'This program is no longer accepting applications. Please choose an available program.', code: 'programClosed' };
+    const access = program ? await applicationAccess(program) : { open: false, late: false };
+    if (!program || !access.open) return { error: 'This program is no longer accepting applications. Please choose an available program.', code: 'programClosed' };
     if (!document) return { error: 'Please upload your CV again using this account.', code: 'resumeMissing' };
     if (existing) return { success: true, applicationId: existing.id, duplicate: true };
     const submittedAt = new Date();
@@ -384,7 +386,7 @@ export async function submitApplicationWithoutFee(programId: string, input: unkn
       }
       const app = await tx.application.create({ data: {
         userId: session.user.id, programId, status: 'PENDING', stage: 'REVIEW', expectedWaitDays: 7,
-        content: JSON.stringify({ ...parsed.data, payment: { feeStatus: 'WAIVED', amount: 0, currency: 'USD', submittedAt: submittedAt.toISOString(), ...(waiverCode ? { code: waiverCode, normalFee: APPLICATION_CHARGE.amount } : {}) } }),
+        content: JSON.stringify({ ...parsed.data, ...(access.late ? { lateLink: true } : {}), payment: { feeStatus: 'WAIVED', amount: 0, currency: 'USD', submittedAt: submittedAt.toISOString(), ...(waiverCode ? { code: waiverCode, normalFee: APPLICATION_CHARGE.amount } : {}) } }),
         steps: { create: [
           { title: 'Application Submitted', status: 'COMPLETED', order: 1, date: submittedAt },
           { title: 'Admissions Review', status: 'IN_PROGRESS', order: 2 },
@@ -402,7 +404,7 @@ export async function submitApplicationWithoutFee(programId: string, input: unkn
     if (!saved.created) return { success: true, applicationId: saved.id, duplicate: true };
     const applicationId = saved.id;
     try {
-      const details = { applicationId, programTitle: program.title, accountEmail: session.user.email, form: parsed.data as Record<string, unknown>, payment: null, feeCode: waiverCode, test: reviewer };
+      const details = { applicationId, programTitle: program.title, accountEmail: session.user.email, form: { ...(parsed.data as Record<string, unknown>), ...(access.late ? { lateLink: true } : {}) }, payment: null, feeCode: waiverCode, test: reviewer };
       await Promise.all([notifyApplicationReceived(details), sendApplicationConfirmation(details)]);
     } catch { console.error('Application saved; notification emails failed.'); }
     await syncContactFromApplicationBestEffort(applicationId, 'APPLIED');

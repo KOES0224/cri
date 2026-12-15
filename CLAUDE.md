@@ -19,6 +19,7 @@ Stack: Next.js 16 (App Router), React 19, Tailwind 4, Prisma 5 (PostgreSQL on Su
 ## Key paths
 - Public pages: `src/app/page.tsx` (home), `src/app/research/*` (programs), `src/app/research/program/[id]` (detail + Apply), `src/app/apply/*` (application + Toss checkout), `src/app/admissions`, `src/app/contact`
 - Shared program facts: `src/lib/program-policy.ts`; application rules: `src/lib/application-*.ts`
+- Late applications: every program has one fixed link, `/apply/late/<program id>/<key>` (key = HMAC with `NEXTAUTH_SECRET`), copied from the link icon on `/dashboard/programs`. It opens a CLOSED program (never an ended one) for that browser via a cookie; the application joins the usual list, marked "late link" next to its Submitted date. Gate every apply/save/submit with `applicationAccess` (`src/lib/late-application.ts`), not `admissionState` alone.
 - Auth: `src/lib/auth.ts`, `src/app/auth/*`
 - Admin dashboard: `src/app/dashboard/*`; full-screen applications sheet (outside the admin shell): `src/app/admin/applications-sheet/*`. Shared admin classes: `src/app/dashboard/_components/admin-ui.ts` (tables keep short cells on one line and scroll sideways instead of squeezing).
 - Application steps (지원 → 1차 서류 합격 → 인터뷰 완료 → 2차 인터뷰 합격 → 등록 완료, 불합격) and interview scheduling: `src/lib/application-pipeline.ts`, `src/lib/application-workflow.ts`, `src/lib/interviews.ts`, admin `/dashboard/interviews`, applicant link `/interview/<token>` (sets a cookie, redirects to `/interview`), cron `/api/cron/interviews`; see `docs/interviews.md`

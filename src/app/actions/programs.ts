@@ -10,6 +10,7 @@ import { TAGS } from "@/lib/public-data";
 import type { Prisma } from "@prisma/client";
 import { normalizeSlug, programPath, slugFromTitle } from "@/lib/program-slug";
 import { SlugError, assignSlug, availableSlug } from "@/lib/program-slug-store";
+import { lateApplicationPath } from "@/lib/late-application";
 
 export async function getPrograms() {
   await requireAdmin();
@@ -217,10 +218,12 @@ export async function updateProgramOrder(id: string, order: number) {
 
 export async function getProgramInventory() {
   await requireAdmin();
-  return prisma.program.findMany({
+  const programs = await prisma.program.findMany({
     orderBy: [{ order: "asc" }, { createdAt: "desc" }],
     select: { id: true, title: true, category: true, subCategory: true, tuition: true, order: true, status: true, isPublished: true, startDate: true, endDate: true, createdAt: true },
   });
+  // Each program's fixed late-application link (src/lib/late-application.ts), for admissions to hand out after closing.
+  return programs.map((program) => ({ ...program, latePath: lateApplicationPath(program.id) }));
 }
 
 export async function getAdminProgramForEdit(id: string) {

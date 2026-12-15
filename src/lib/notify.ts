@@ -118,6 +118,7 @@ export async function notifyApplicationReceived(app: PaidApplication) {
   const parent = `${str(f.parentFirstName)} ${str(f.parentLastName)}`.trim();
   const lines = [
     app.payment ? `A new application has been submitted and the application fee was paid.` : `A new application has been submitted (no application fee).`,
+    f.lateLink === true ? `Sent through the program's late-application link, after applications closed.` : null,
     ``,
     `Program: ${app.programTitle}`,
     `Student: ${student}${str(f.school) ? ` · ${str(f.school)}` : ''}${str(f.gradYear) ? ` · class of ${str(f.gradYear)}` : ''}`,
@@ -134,7 +135,7 @@ export async function notifyApplicationReceived(app: PaidApplication) {
     ``,
     `Review: ${SITE_URL}/dashboard/applications-admin`,
   ].filter((line): line is string => line !== null);
-  return send({ to: ADMISSIONS_INBOX, subject: `${app.test ? TEST_PREFIX : ''}[CRI application] ${student} · ${app.programTitle}`, text: lines.join('\n'), replyTo: str(f.studentEmail) || str(f.parentEmail) || undefined });
+  return send({ to: ADMISSIONS_INBOX, subject: `${app.test ? TEST_PREFIX : ''}[CRI application${f.lateLink === true ? ' · late' : ''}] ${student} · ${app.programTitle}`, text: lines.join('\n'), replyTo: str(f.studentEmail) || str(f.parentEmail) || undefined });
 }
 
 /** A checkout that could not be settled automatically: admissions gets the order number to look up in the Toss admin. */

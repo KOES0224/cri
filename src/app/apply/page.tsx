@@ -1,7 +1,7 @@
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { admissionState } from "@/lib/program-policy";
+import { applicationAccess } from "@/lib/late-application";
 import { prisma } from "@/lib/prisma";
 import { applicationSchema, applicationDraftSchema } from '@/lib/application-validation';
 import { canApply } from "@/lib/applicant";
@@ -57,7 +57,7 @@ export default async function ApplyPage({ searchParams }: { searchParams: Promis
 
   if (existing) redirect("/dashboard/applications");
 
-  if (!program || admissionState(program) !== "OPEN") {
+  if (!program || !(await applicationAccess(program)).open) {
     // A payment that reached the provider before the program closed is still settled: the success page records it or
     // tells the payer where it stands.
     const unsettled = await prisma.applicationCheckout.findUnique({ where: { userId_programId: { userId: session.user.id, programId } }, select: { id: true, status: true, paymentKey: true } });

@@ -7,7 +7,7 @@ import { ArrowLeft, Clock, FileText, Users, CreditCard, Save, CheckCircle2 } fro
 import { authOptions } from "@/lib/auth";
 import { getProgramById } from "@/lib/public-data";
 import { canApply } from "@/lib/applicant";
-import { admissionState } from "@/lib/program-policy";
+import { applicationAccess } from "@/lib/late-application";
 import { formatProgramDateRange, programFactsLocalized } from "@/lib/program-facts-i18n";
 import { APPLICATION_CHARGE_LABEL, APPLICATION_FEE_ENABLED } from "@/lib/application-fee";
 import { getDictionary, getLocale } from "@/i18n";
@@ -28,7 +28,7 @@ export default async function ApplyStartPage({ searchParams }: { searchParams: P
   if (session?.user?.id) redirect(canApply(session.user.role) ? applyUrl : "/dashboard");
 
   const program = await getProgramById(programId);
-  if (!program || !program.isPublished || admissionState(program) !== "OPEN") redirect("/research");
+  if (!program || !(await applicationAccess(program)).open) redirect("/research");
 
   const locale = await getLocale();
   const t = getDictionary(locale).applyStart;

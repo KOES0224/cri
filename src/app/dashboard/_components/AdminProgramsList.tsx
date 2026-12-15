@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useDeferredValue } from "react";
-import { PlusCircle, Edit, Trash2, Briefcase, Eye, EyeOff } from "lucide-react";
+import { PlusCircle, Edit, Trash2, Briefcase, Eye, EyeOff, Link2, Check } from "lucide-react";
 import dynamic from "next/dynamic";
 import ClientPagination from "./ClientPagination";
 const ProgramForm = dynamic(() => import("./ProgramForm"), { loading: () => <p role="status" className="p-6 text-sm text-slate-500">Loading program editor…</p> });
@@ -24,6 +24,8 @@ type Program = {
   endDate: Date | null;
   createdAt: Date;
   professors?: { id: string; name: string }[];
+  /** Late-application link (src/lib/late-application.ts): lets a family apply after the program is closed. */
+  latePath?: string;
 };
 
 export default function AdminProgramsList({ initialPrograms }: { initialPrograms: Program[] }) {
@@ -32,6 +34,18 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
   const [isCreating, setIsCreating] = useState(false);
   const [editingProgram, setEditingProgram] = useState<NonNullable<Awaited<ReturnType<typeof getAdminProgramForEdit>>> | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyLateLink = async (program: Program) => {
+    if (!program.latePath) return;
+    const url = `${window.location.origin}${program.latePath}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(program.id);
+      setTimeout(() => setCopiedId((id) => (id === program.id ? null : id)), 2000);
+    } catch {
+      window.prompt("Copy this late-application link", url);
+    }
+  };
 
   const TABS = ["All programs", "Summer programs", "Winter online", "1-on-1 research", "Projects", "Competitions", "Internships", "Other"];
   const getProgramTab = (program: Program) => {
@@ -226,6 +240,17 @@ export default function AdminProgramsList({ initialPrograms }: { initialPrograms
                     {program.startDate ? new Date(program.startDate).toLocaleDateString() : 'TBD'}
                   </td>
                   <td className="px-6 py-4 text-right space-x-3 whitespace-nowrap">
+                    {program.latePath && (
+                      <button
+                        type="button"
+                        onClick={() => copyLateLink(program)}
+                        className="text-slate-600 hover:text-slate-900 transition-colors"
+                        title="Copy late-application link (works after the program is closed; applications land in the usual list)"
+                        aria-label={`Copy late-application link for ${program.title}`}
+                      >
+                        {copiedId === program.id ? <Check className="w-4 h-4 inline text-emerald-600" /> : <Link2 className="w-4 h-4 inline" />}
+                      </button>
+                    )}
                     <button
                       disabled={editingId !== null}
                       onClick={() => editProgram(program.id)}
